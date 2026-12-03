@@ -95,7 +95,18 @@ Sanity check on the thresholds against the profiling above:
 - Duplicate rate is 9,227 / 101,491 = **9.1%** of raw expense rows, so the duplicate-rate WARN will fire on dev data unless its threshold is set above ~10%. The Silver job should pass `raw_count` / `deduped_count` (or `valid_count` / `quarantined_count`) to the check.
 - `check_non_empty_partition` with `allow_weekends_empty=False` is correct for Silver FX only because the calendar spine fills weekends.
 
-### Open: expense dedupe tie-break (Simon)
+### Resolved: expense dedupe tie-break
+
+**Decision: keep the row with the lowest `amount` per `exp_id`** (then latest `_ingested_at`,
+then `department`/`category`/`currency`). Re-profiling all 200 expense files showed that in
+**4,620 of 4,620** near-duplicate groups the original (first row in the file) has the lowest
+`amount`, and it never has the highest. So option 3 below is not a guess: it reproduces "keep
+the first copy" exactly, using Bronze columns only. It is the same rule Simon uses for
+timesheets (`hours`). Implemented in `spark_jobs/silver/transform_invoices_expenses.py`.
+Discarded copies are counted in `_duplicate_count`, not quarantined (SILVER_PLAN: valid +
+quarantined = deduplicated input).
+
+Original discussion:
 
 Simon confirmed Bronze **does not keep a row-order field**. "Keep the first copy" therefore cannot be derived from Bronze, and Delta/Spark gives no ordering guarantee on read. Within a duplicate group, `_batch_date`, `_source_file`, department, category, currency and date are identical, so only `amount` differs. Options:
 
