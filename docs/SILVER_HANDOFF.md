@@ -23,13 +23,13 @@ Copy its structure: `deduplicate` → `evaluate` (build `dq_reasons`) → split 
 ```python
 from spark_jobs.common.bronze_io import write_daily
 from spark_jobs.common.spark_session import get_lakehouse_root, get_spark_session, join_path
-from spark_jobs.silver.hr_dq import make_result, ratio_result   # DQCheckResult builders
-from dq.framework import write_audit_results                      # see transform_timesheets.py
+from spark_jobs.silver.hr_dq import make_result, ratio_result  # DQCheckResult builders
+from dq.framework import write_audit_results  # see transform_timesheets.py
 
-bronze_path     = join_path(lakehouse, "bronze", "<table>")
-silver_path     = join_path(lakehouse, "silver", "silver_<table>")
+bronze_path = join_path(lakehouse, "bronze", "<table>")
+silver_path = join_path(lakehouse, "silver", "silver_<table>")
 quarantine_path = join_path(lakehouse, "silver_quarantine", "<table>")
-audit_path      = join_path(lakehouse, "dq", "dq_audit_results")
+audit_path = join_path(lakehouse, "dq", "dq_audit_results")
 ```
 - Read Bronze filtered to `_batch_date = batch_date`. If it has no rows, return `None` and write nothing.
 - Quarantine rows keep all columns + `dq_reasons: array<string>` + `_batch_date`. Build reasons with
@@ -45,7 +45,7 @@ audit_path      = join_path(lakehouse, "dq", "dq_audit_results")
 ## Assignments and expected results (days 2026-01-01..14)
 | Owner | File | Must hit |
 |---|---|---|
-| Simon | `silver/transform_employees_scd2.py`, `silver/transform_timesheets.py` (done, merge) + new `silver/transform_reference.py` → `silver_projects` | timesheets ~29,771 valid; SCD2 no overlaps; projects 800 |
+| Simon | `silver/transform_employees_scd2.py`, `silver/transform_timesheets.py` (done, merge) + new `silver/transform_reference.py` → `silver_projects` | timesheets 26,709 valid; SCD2 no overlaps; projects 800 |
 | Eliška | `silver/transform_fx_rates.py` (**own PR, first**), then `silver/transform_invoices_expenses.py` | fx 84 rows, 0 NULL; invoices 43 orphans quarantined, 232 credit notes, 211 EU dates parsed; expenses 6,552 |
 | Anna | `silver/transform_crm_events.py` | 42,507 events; VIP_CORP_001 19,151 (45.05 %); Spark UI evidence |
 | David | `silver/transform_surveys.py` | 746 responses; 18 bad scores quarantined; 40 blank comments flagged |
