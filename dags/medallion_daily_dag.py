@@ -126,31 +126,74 @@ with DAG(
     )
 
     with TaskGroup(group_id="silver_transform") as silver_transform:
-        # Dimensions & FX rates
+        # Dimensions, reference & FX rates
         transform_clients = BashOperator(
             task_id="transform_clients",
-            bash_command=(
-                'spark-submit --master "${SPARK_MASTER_URL:-spark://spark-master:7077}" '
-                "/opt/workspace/spark_jobs/silver/transform_clients.py "
-                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"'
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_clients.py",
+                include_run_id=True,
             ),
         )
-        # TODO: Replace placeholders with actual Silver PySpark tasks.
-        transform_employees_scd2_todo = EmptyOperator(task_id="transform_employees_scd2_todo")
-        transform_fx_rates_todo = EmptyOperator(task_id="transform_fx_rates_todo")
+        transform_reference = BashOperator(
+            task_id="transform_reference",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_reference.py",
+                include_run_id=True,
+            ),
+        )
+        transform_employees_scd2 = BashOperator(
+            task_id="transform_employees_scd2",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_employees_scd2.py",
+                include_run_id=True,
+            ),
+        )
+        transform_fx_rates = BashOperator(
+            task_id="transform_fx_rates",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_fx_rates.py",
+                include_run_id=True,
+            ),
+        )
 
-        # Facts & Surveys (depend on conformed dimensions / FX rates)
-        transform_timesheets_todo = EmptyOperator(task_id="transform_timesheets_todo")
-        transform_invoices_expenses_todo = EmptyOperator(task_id="transform_invoices_expenses_todo")
-        transform_crm_events_todo = EmptyOperator(task_id="transform_crm_events_todo")
-        transform_surveys_todo = EmptyOperator(task_id="transform_surveys_todo")
+        # Facts & Surveys (depend on conformed dimensions / reference / FX rates)
+        transform_timesheets = BashOperator(
+            task_id="transform_timesheets",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_timesheets.py",
+                include_run_id=True,
+            ),
+        )
+        transform_invoices_expenses = BashOperator(
+            task_id="transform_invoices_expenses",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_invoices_expenses.py",
+                include_run_id=True,
+            ),
+        )
+        transform_crm_events = BashOperator(
+            task_id="transform_crm_events",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_crm_events.py",
+                include_run_id=True,
+            ),
+        )
+        transform_surveys = BashOperator(
+            task_id="transform_surveys",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/silver/transform_surveys.py",
+                include_run_id=True,
+            ),
+        )
 
-        transform_employees_scd2_todo >> transform_timesheets_todo
-        transform_fx_rates_todo >> transform_invoices_expenses_todo
-        transform_clients >> transform_crm_events_todo
+        transform_employees_scd2 >> transform_timesheets
+        [transform_fx_rates, transform_reference] >> transform_invoices_expenses
+        transform_clients >> transform_crm_events
 
-    # TODO: Wire Silver DQ gate (SCD2 no-overlap, zero NULL EUR amounts, quarantine warn ratio).
-    dq_silver_gate = EmptyOperator(task_id="dq_silver_gate")
+    dq_silver_gate = BashOperator(
+        task_id="dq_silver_gate",
+        bash_command=_spark_submit_cmd("/opt/workspace/dq/silver_gate.py", include_run_id=True),
+    )
 
     with TaskGroup(group_id="gold_marts") as gold_marts:
         # TODO: Replace placeholders with parallel Gold mart PySpark tasks.
