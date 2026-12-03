@@ -14,8 +14,9 @@ from spark_jobs.common.spark_session import get_landing_root, get_lakehouse_root
 
 src = join_path(landing_root, "invoices", f"date={batch_date}", "part-000.jsonl")
 if not path_exists(spark, src):
-    print(f"No file for {batch_date}, skipping"); return
-df = add_metadata(spark.read.schema(SCHEMA).json(src), batch_date)   # call right after the read
+    print(f"No file for {batch_date}, skipping")
+    return
+df = add_metadata(spark.read.schema(SCHEMA).json(src), batch_date)  # call right after the read
 write_daily(df, join_path(lakehouse_root, "bronze", "invoices"), batch_date)
 ```
 - `write_daily` = Delta `replaceWhere _batch_date=...`, partitioned by `_batch_date`; re-runs don't duplicate.
