@@ -170,6 +170,8 @@ are kept as delivered (an unknown category is quarantined).
 | Silver | `silver_invoices`, `silver_expenses` | `duplicate_rate` | `WARN` | Duplicate rows removed / Bronze rows > 10% (expenses average ~9% on dev data, so some days warn) | Log, continue |
 | Silver | `silver_invoices` | `quarantine_<reason>` (9 checks) | `WARN` | `missing_inv_id`, `missing_client_id`, `missing_project_id`, `orphan_project_id`, `missing_amount`, `unknown_currency`, `unparsable_issued_at`, `unparsable_paid_at`, `paid_before_issued` | Row to `silver_quarantine/invoices` with `dq_reasons`, continue |
 | Silver | `silver_expenses` | `quarantine_<reason>` (7 checks) | `WARN` | `missing_exp_id`, `missing_department`, `unknown_category`, `missing_amount`, `amount_non_positive`, `unknown_currency`, `unparsable_expense_date` | Row to `silver_quarantine/expenses` with `dq_reasons`, continue |
+| Silver | `silver_projects` | `not_null_project_id`, `unique_project_id`, `row_reconciliation` | `ERROR` | Unique non-NULL key; valid + quarantined + duplicates removed = Bronze rows | Fail task |
+| Silver | `silver_projects` | `quarantine_ratio` + `quarantine_<reason>` (5 checks) | `WARN` | Ratio > 1%; reasons `missing_project_id`, `missing_client_id`, `invalid_status`, `invalid_budget` (NULL or <= 0), `unknown_client` (not in `silver_clients`) | Row to `silver_quarantine/projects` with `dq_reasons`, continue |
 | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
 
 ---
