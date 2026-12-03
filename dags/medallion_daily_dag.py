@@ -211,11 +211,23 @@ with DAG(
     )
 
     with TaskGroup(group_id="gold_marts") as gold_marts:
-        # TODO: Replace placeholders with parallel Gold mart PySpark tasks.
+        # TODO (Person 1): Replace remaining Finance/Churn placeholders once implemented.
         gold_project_profitability_todo = EmptyOperator(task_id="gold_project_profitability_todo")
         gold_department_finance_todo = EmptyOperator(task_id="gold_department_finance_todo")
-        gold_client_engagement_todo = EmptyOperator(task_id="gold_client_engagement_todo")
-        gold_hr_enps_analytics_todo = EmptyOperator(task_id="gold_hr_enps_analytics_todo")
+        gold_client_engagement = BashOperator(
+            task_id="gold_client_engagement",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_client_engagement.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
+        gold_hr_enps_analytics = BashOperator(
+            task_id="gold_hr_enps_analytics",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_hr_enps_analytics.py",
+                '--batch-date "{{ ds }}" --run-id "{{ run_id }}"',
+            ),
+        )
         gold_employee_churn_features_todo = EmptyOperator(
             task_id="gold_employee_churn_features_todo"
         )

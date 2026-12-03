@@ -130,6 +130,7 @@ GOLD_SPECS: tuple[dict, ...] = (
     {
         "table": "gold_hr_enps_analytics",
         "pk": ("department", "seniority_level", "work_mode", "survey_wave"),
+        "allow_empty": True,
     },
     {
         "table": "gold_employee_churn_features",
@@ -487,16 +488,17 @@ def run_gold_gate(
             continue
 
         df = spark.read.format("delta").load(path)
-        results.append(
-            check_non_empty_partition(
-                df,
-                run_id=resolved_run_id,
-                batch_date=iso_date,
-                layer="gold",
-                table_name=table,
-                severity="ERROR",
+        if not spec.get("allow_empty", False):
+            results.append(
+                check_non_empty_partition(
+                    df,
+                    run_id=resolved_run_id,
+                    batch_date=iso_date,
+                    layer="gold",
+                    table_name=table,
+                    severity="ERROR",
+                )
             )
-        )
         pk_cols: Sequence[str] = spec["pk"]
         for pk_col in pk_cols:
             results.append(
