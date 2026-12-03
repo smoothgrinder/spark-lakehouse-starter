@@ -1,9 +1,8 @@
 """Data Quality checks suite for Bronze, Silver, and Gold layers.
 
-Bronze checks (`check_non_empty_partition`, `check_expected_schema`,
-`check_batch_date`) and Silver checks (`check_scd2_no_overlaps`,
-`check_zero_null_eur`, `check_quarantine_ratio`) are implemented;
-`check_unique_key` remains a TODO skeleton.
+Implements the reusable Bronze and Silver check suite (`check_unique_key`,
+`check_non_empty_partition`, `check_expected_schema`, `check_batch_date`,
+`check_scd2_no_overlaps`, `check_zero_null_eur`, `check_quarantine_ratio`).
 """
 
 from __future__ import annotations
@@ -36,8 +35,33 @@ def check_unique_key(
     table_name: str,
     severity: str = "ERROR",
 ) -> DQCheckResult:
-    """TODO: Verify uniqueness of primary/composite keys (e.g. `(emp_id, valid_from)`)."""
-    raise NotImplementedError("TODO: Implement check_unique_key in dq/checks.py")
+    """Verify uniqueness of primary/composite keys (e.g. `(emp_id, valid_from)`)."""
+    if not key_columns:
+        raise ValueError("key_columns must contain at least one column name.")
+
+    parsed_date = _parse_batch_date(batch_date)
+    total_count = df.count()
+
+    if any(col not in df.columns for col in key_columns):
+        failed_count = max(total_count, 1)
+    elif total_count == 0:
+        failed_count = 0
+    else:
+        failed_count = total_count - df.select(*key_columns).distinct().count()
+
+    normalized_severity = severity.upper()
+    return DQCheckResult(
+        run_id=run_id,
+        batch_date=parsed_date,
+        layer=layer,
+        table_name=table_name,
+        check_name=f"unique_{'_'.join(key_columns)}",
+        severity=normalized_severity,
+        status=_resolve_status(failed_count, normalized_severity),
+        failed_count=failed_count,
+        total_count=total_count,
+        checked_at=datetime.now(timezone.utc),
+    )
 
 
 def check_non_empty_partition(
@@ -167,22 +191,35 @@ def check_scd2_no_overlaps(
     batch_date: str | date,
     layer: str = "silver",
     table_name: str = "silver_employees_scd2",
+    closed_intervals: bool = False,
     severity: str = "ERROR",
 ) -> DQCheckResult:
-    """Verify no overlapping [valid_from, valid_to] intervals per emp_id."""
+    """Verify no overlapping validity intervals per emp_id.
+
+    Defaults to half-open `[valid_from, valid_to)` intervals (matching
+    `silver_employees_scd2` where `valid_to == next_valid_from` is contiguous);
+    pass `closed_intervals=True` for inclusive `[valid_from, valid_to]`.
+    """
     parsed_date = _parse_batch_date(batch_date)
     total_count = df.count()
 
-    w = Window.partitionBy("emp_id").orderBy(F.col("valid_from").asc())
-    with_next = df.withColumn("next_valid_from", F.lead("valid_from").over(w))
-    overlaps = with_next.filter(
-        (F.col("valid_to").isNotNull() & (F.col("valid_from") > F.col("valid_to")))
-        | (
-            F.col("next_valid_from").isNotNull()
-            & (F.col("valid_to").isNull() | (F.col("valid_to") >= F.col("next_valid_from")))
-        )
+    w = Window.partitionBy("emp_id").orderBy(
+        F.col("valid_from").asc(), F.col("valid_to").asc_nulls_last()
     )
-    failed_count = overlaps.count()
+    with_next = df.withColumn("next_valid_from", F.lead("valid_from").over(w))
+
+    if closed_intervals:
+        invalid_bounds = F.col("valid_to").isNotNull() & (F.col("valid_from") > F.col("valid_to"))
+        overlap_next = F.col("next_valid_from").isNotNull() & (
+            F.col("valid_to").isNull() | (F.col("valid_to") >= F.col("next_valid_from"))
+        )
+    else:
+        invalid_bounds = F.col("valid_to").isNotNull() & (F.col("valid_from") >= F.col("valid_to"))
+        overlap_next = F.col("next_valid_from").isNotNull() & (
+            F.col("valid_to").isNull() | (F.col("valid_to") > F.col("next_valid_from"))
+        )
+
+    failed_count = with_next.filter(invalid_bounds | overlap_next).count()
 
     return DQCheckResult(
         run_id=run_id,
