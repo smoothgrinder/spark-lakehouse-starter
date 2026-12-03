@@ -65,6 +65,43 @@ Job: `spark_jobs/silver/transform_employees_scd2.py` → `lakehouse/silver/silve
 
 ---
 
+## 3b. Finance Silver Design (`silver_fx_rates_daily`, `silver_invoices`, `silver_expenses`)
+
+Jobs: `spark_jobs/silver/transform_fx_rates.py`, then `spark_jobs/silver/transform_invoices_expenses.py`
+(same `batch_date`; invoices also need `silver_projects`). All three tables are partitioned by
+`_batch_date` and written with `bronze_io.write_daily` (`replaceWhere`), so a re-run replaces only that day.
+
+**FX calendar spine + LOCF.** `fx_rates` arrive on weekdays only, but invoices and expenses are booked
+every day.
+- The job reads all Bronze FX rows up to `batch_date` and builds a spine from the first `rate_date` to
+  `batch_date` (`F.sequence` + `explode`), cross-joined with the 6 pairs.
+- It left-joins the observed rates and forward-fills with
+  `F.last("rate", ignorenulls=True).over(Window.partitionBy(pair).orderBy(rate_date).rowsBetween(unboundedPreceding, 0))`.
+- Reading history is what lets a weekend batch, which has no Bronze file, take Friday's rate.
+- Only the `batch_date` row per pair is written. `is_filled` marks carried-forward rates and
+  `source_rate_date` the business day they come from.
+- Bronze duplicates per (date, pair) prefer a non-NULL rate, then the latest `_ingested_at`.
+
+**FX conversion.** `amount_eur = round(amount × rate, 2)` using the `silver_fx_rates_daily` row with
+`currency_to = 'EUR'` on the document date (`issued_date` for invoices, `expense_date` for expenses).
+EUR rows use rate `1.0` (`fx_rate_to_eur`). A missing rate leaves `amount_eur` NULL, and the ERROR
+check `zero_null_amount_eur` then fails the task.
+
+**Invoices.**
+- **Dates.** `issued_at` / `paid_at` are parsed by pattern: `^\d{4}-\d{2}-\d{2}$` → `yyyy-MM-dd`,
+  `^\d{2}\.\d{2}\.\d{4}$` → `dd.MM.yyyy`. The format is never guessed, because 2,707 European dates
+  have day ≤ 12. The raw strings are kept next to `issued_date` / `paid_date`.
+- **Unpaid.** `paid_at = NULL` is a valid unpaid invoice (`is_paid = false`).
+- **Credit notes.** Negative amounts are valid credit notes (`is_credit_note = amount < 0`).
+  `amount_eur` and `net_amount_eur` keep the sign, so `SUM(net_amount_eur)` is net revenue.
+- **Orphans.** Project ids missing from `silver_projects` (found with a `left_anti` join, falling back
+  to `bronze/projects` if Silver is absent) are quarantined as `orphan_project_id`.
+
+**Expenses.** Dedup by `exp_id` (section 4). `expense_date` is cast to `DATE`, and the 7 categories
+are kept as delivered (an unknown category is quarantined).
+
+---
+
 ## 4. Near-Duplicate Tie-Breaker Policy
 
 <!-- TODO: Document your deterministic tie-breaker rule (`Window.partitionBy(id).orderBy(...)`) for resolving exact and near-duplicates in `timesheets` (`ts_id`), `expenses` (`exp_id`), and `employee_surveys` (`survey_id`). Explain why it is deterministic across re-runs. -->
@@ -72,7 +109,7 @@ Job: `spark_jobs/silver/transform_employees_scd2.py` → `lakehouse/silver/silve
 | Dataset | Business Key | Tie-Breaker Ordering Rule | Rationale |
 | :--- | :--- | :--- | :--- |
 | `timesheets` | `ts_id` | `Window.partitionBy("ts_id").orderBy(hours ASC NULLS LAST, project_id ASC NULLS LAST, _ingested_at DESC)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days): duplicates never cross daily files, copies differ only in `hours`, and in all 23,057 near-duplicate groups the original (first row in the file) has the lowest `hours`. The rule is a pure function of row values, so it is identical across re-runs. Dedup runs before quarantine; `_duplicate_count` keeps the number of raw copies. |
-| `expenses` | `exp_id` | <!-- TODO --> | <!-- TODO --> |
+| `expenses` | `exp_id` | `Window.partitionBy("exp_id").orderBy(amount ASC NULLS LAST, _ingested_at DESC, department, category, currency)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days, `docs/FINANCE_PROFILING.md`): 9,003 duplicated ids, never across daily files; 4,383 are exact repeats and 4,620 differ only in `amount`. In all 4,620 near-duplicate groups the original (first row in the file) has the lowest `amount` and never the highest, so the rule reproduces "keep the first copy" from Bronze columns only (Bronze keeps no row order). Pure function of row values, so identical across re-runs. Dropped copies are counted in `_duplicate_count`, not quarantined. |
 | `employee_surveys` | `survey_id` | <!-- TODO --> | <!-- TODO --> |
 
 ---
@@ -123,6 +160,16 @@ Job: `spark_jobs/silver/transform_employees_scd2.py` → `lakehouse/silver/silve
 | Silver | `silver_timesheets` | `quarantine_ratio` | `WARN` | Quarantined / (valid + quarantined) > 8% | Log, continue |
 | Silver | `silver_timesheets` | `duplicate_rate` | `WARN` | Duplicate rows removed / Bronze rows > 10% | Log, continue |
 | Silver | `silver_timesheets` | `quarantine_<reason>` (7 checks) | `WARN` | Count per reason > 0: `missing_ts_id`, `missing_project_id`, `missing_hours`, `hours_non_positive`, `hours_over_24`, `unknown_employee`, `work_after_termination` (zombie timesheets, point-in-time against SCD2) | Row to `silver_quarantine/timesheets` with `dq_reasons`, continue |
+| Silver | `silver_fx_rates_daily` | `non_empty_partition`, `not_null_rate` | `ERROR` | Every calendar day has rows (weekends filled by LOCF), no NULL rate | Fail task |
+| Silver | `silver_fx_rates_daily` | `rate_positive`, `unique_rate_date_pair`, `all_pairs_present` | `ERROR` | `rate > 0`; one row per `(rate_date, currency_from, currency_to)`; all pairs seen in Bronze present | Fail task |
+| Silver | `silver_fx_rates_daily` | `stale_rate` | `WARN` | Rate carried forward > 4 days (Fri → Mon is 3; a 1-day holiday next to a weekend is 4) | Log, continue |
+| Silver | `silver_invoices`, `silver_expenses` | `not_null_<id>`, `unique_<id>` | `ERROR` | Valid rows have a unique, non-NULL `inv_id` / `exp_id` | Fail task |
+| Silver | `silver_invoices`, `silver_expenses` | `zero_null_amount_eur` | `ERROR` | No valid row without an EUR amount after FX conversion | Fail task |
+| Silver | `silver_invoices`, `silver_expenses` | `row_reconciliation` | `ERROR` | valid + quarantined = distinct ids in Bronze for the batch | Fail task |
+| Silver | `silver_invoices`, `silver_expenses` | `quarantine_ratio` | `WARN` | Quarantined / (valid + quarantined) > 8% (orphan rate on dev data is ~1%) | Log, continue |
+| Silver | `silver_invoices`, `silver_expenses` | `duplicate_rate` | `WARN` | Duplicate rows removed / Bronze rows > 10% (expenses average ~9% on dev data, so some days warn) | Log, continue |
+| Silver | `silver_invoices` | `quarantine_<reason>` (9 checks) | `WARN` | `missing_inv_id`, `missing_client_id`, `missing_project_id`, `orphan_project_id`, `missing_amount`, `unknown_currency`, `unparsable_issued_at`, `unparsable_paid_at`, `paid_before_issued` | Row to `silver_quarantine/invoices` with `dq_reasons`, continue |
+| Silver | `silver_expenses` | `quarantine_<reason>` (7 checks) | `WARN` | `missing_exp_id`, `missing_department`, `unknown_category`, `missing_amount`, `amount_non_positive`, `unknown_currency`, `unparsable_expense_date` | Row to `silver_quarantine/expenses` with `dq_reasons`, continue |
 | Silver | `silver_projects` | `not_null_project_id`, `unique_project_id`, `row_reconciliation` | `ERROR` | Unique non-NULL key; valid + quarantined + duplicates removed = Bronze rows | Fail task |
 | Silver | `silver_projects` | `quarantine_ratio` + `quarantine_<reason>` (5 checks) | `WARN` | Ratio > 1%; reasons `missing_project_id`, `missing_client_id`, `invalid_status`, `invalid_budget` (NULL or <= 0), `unknown_client` (not in `silver_clients`) | Row to `silver_quarantine/projects` with `dq_reasons`, continue |
 | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
