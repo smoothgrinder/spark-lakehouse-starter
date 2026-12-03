@@ -8,7 +8,7 @@ Student starter repo for a Spark Lakehouse / Medallion course project (Bronze ‚Ü
 
 ## Team & roles
 
-Five-person team; everyone uses this file. Roles come from `team_roles.txt` (untracked, repo root; re-read it for changes). The username in brackets, e.g. `(nike03156)`, is the person's GitHub username. Work in your own area, and don't implement or overwrite another member's deliverables unless asked. If it isn't clear who you're working with, ask (git user / GitHub username helps).
+Six-person team; everyone uses this file. Roles come from `team_roles.txt` (untracked, repo root; re-read it for changes). The username in brackets, e.g. `(nike03156)`, is the person's GitHub username. Work in your own area, and don't implement or overwrite another member's deliverables unless asked. If it isn't clear who you're working with, ask (git user / GitHub username helps).
 
 | Member (GitHub) | Area | Owns |
 | :--- | :--- | :--- |
@@ -17,6 +17,7 @@ Five-person team; everyone uses this file. Roles come from `team_roles.txt` (unt
 | Anna Snevajsova (`stupydo`) | CRM & eNPS Surveys | `silver_crm_events` (VIP_CORP_001 skew + Spark UI evidence), `silver_survey_responses` / `silver_survey_answers` |
 | Krystof Zak (`sazk06`) | Gold, Reporting & Bonus ML | 5 Gold tables, Streamlit + DuckDB dashboard (4 views), optional churn/NLP bonus |
 | Barbora Synackova (`synackovabab-bit`) | Orchestration, DQ, CI & Agent Skills | Airflow DAG + backfill idempotency, `dq/checks.py` + `dq_audit_results` gates, CI hygiene, team skills/plugins from `spark-lakehouse-marketplace` |
+| David Hora (`david-hora`) | eNPS Surveys (Silver) | `silver_survey_responses` / `silver_survey_answers` (taken over from Anna for the Silver sprint, see `docs/SILVER_PLAN.md`) |
 
 ### Finance Domain details (Eli≈°ka)
 

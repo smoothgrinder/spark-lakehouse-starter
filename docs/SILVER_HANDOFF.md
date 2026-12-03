@@ -48,7 +48,7 @@ audit_path      = join_path(lakehouse, "dq", "dq_audit_results")
 | Simon | `silver/transform_employees_scd2.py`, `silver/transform_timesheets.py` (done, merge) + new `silver/transform_reference.py` → `silver_projects` | timesheets ~29,771 valid; SCD2 no overlaps; projects 800 |
 | Eliška | `silver/transform_fx_rates.py` (**own PR, first**), then `silver/transform_invoices_expenses.py` | fx 84 rows, 0 NULL; invoices 43 orphans quarantined, 232 credit notes, 211 EU dates parsed; expenses 6,552 |
 | Anna | `silver/transform_crm_events.py` | 42,507 events; VIP_CORP_001 19,151 (45.05 %); Spark UI evidence |
-| Person 6 | `silver/transform_surveys.py` | 746 responses; 18 bad scores quarantined; 40 blank comments flagged |
+| David | `silver/transform_surveys.py` | 746 responses; 18 bad scores quarantined; 40 blank comments flagged |
 | Barbora | `dags/medallion_daily_dag.py`, `dq/checks.py` | Silver tasks + `dq_silver_gate` wired; CI green |
 | Krystof | Step 0 merges, Bronze/Silver backfill ×2, count verification | all counts above, identical on re-run |
 
@@ -78,7 +78,7 @@ ticket severity, ARR delta, which Gold needs) and keep `payload_raw`. Join `silv
 `spark.sql.autoBroadcastJoinThreshold=-1` and AQE skew off (skewed sort-merge join, one long task) and
 once optimized, and screenshot the stage task-duration view from the Spark UI for each run, into `docs/evidence/`.
 
-**surveys (Person 6).** Dedup responses by `survey_id` (760 → 746). `explode` the `answers` array
+**surveys (David).** Dedup responses by `survey_id` (760 → 746). `explode` the `answers` array
 (`question_id, dimension, numeric_score, written_answer`) and join `bronze/survey_questions` on
 `question_id` for `scale_min`/`scale_max`. Quarantine answers outside the scale (the -1 and 11 scores,
 18 rows). `has_written_comment = trim(written_answer) != ''` (handle NULL → false). `enps_category` from the
