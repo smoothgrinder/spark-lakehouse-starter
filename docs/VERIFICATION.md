@@ -40,7 +40,7 @@ targets are unchanged; only the number of removed duplicates differs:
 | silver_fx_rates_daily | Eliška | 84 rows, 0 NULL rates | 84 rows, 0 NULL | identical | ✅ ⁴ |
 | silver_invoices | Eliška | 4,402 valid + 43 quarantined; 450 credit notes; 441 EU `issued_at` + 270 EU `paid_at` parsed; 1,335 unpaid ¹ | 4,402 + 43; 450; 441 + 270; 1,335; 0 NULL `amount_eur` | identical | ✅ ⁴ |
 | silver_expenses | Eliška | 6,552 | 6,552 (unique `exp_id`, 0 quarantined, 0 NULL `amount_eur`) | identical | ✅ ⁴ |
-| silver_crm_events | Anna | 42,507; VIP_CORP_001 19,151 (45.05 %) | | | ⏳ |
+| silver_crm_events | Anna | 42,507; VIP_CORP_001 19,151 (45.05 %) | 42,507 (0 quarantined); VIP 19,151 (45.05 %); 0 NULL `client_tier` | identical | ✅ ⁵ |
 | silver_survey_responses | David | 746 (41 exact dupes removed); 53 Promoter / 146 Passive / 543 Detractor / 4 NULL (score −1) ³ | 746; 53 / 146 / 543 / 4 | identical | ✅ ⁴ |
 | silver_survey_answers | David | 7,422 valid + 38 out-of-range quarantined (= 746 × 10); 61 blank comments flagged ³ | 7,422 + 38; 61 | identical | ✅ ⁴ |
 
@@ -70,3 +70,8 @@ employees SCD2, timesheets, fx_rates, invoices + expenses, surveys) run together
 for days 1–14 in date order; "Pass 2" is an idempotency re-run of the last day (2026-01-14), which
 gave identical counts for every table. No job errors and no DQ gate failures. The SCD2 and timesheets
 numbers from footnote ² were reproduced exactly.
+
+⁵ **CRM verified 2026-12-03** (`main` @ `ba2c247`): `transform_crm_events` run for days 1–14, then an
+idempotency re-run of 2026-01-14, identical counts, no job errors or DQ gate failures. Every event
+matched a client tier: Enterprise 21,534 / Standard 9,756 / Silver 7,696 / Gold 3,521.
+**All 9 Silver tables are verified.**
