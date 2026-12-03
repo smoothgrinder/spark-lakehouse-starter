@@ -43,6 +43,17 @@ DEFAULT_ARGS = {
 }
 
 
+def _spark_submit_cmd(script_path: str, *, include_run_id: bool = False) -> str:
+    """Build a parameterized `spark-submit` command for Airflow BashOperator."""
+    cmd = (
+        'spark-submit --master "${SPARK_MASTER_URL:-spark://spark-master:7077}" '
+        f'{script_path} --batch-date "{{{{ ds }}}}"'
+    )
+    if include_run_id:
+        cmd += ' --run-id "{{ run_id }}"'
+    return cmd
+
+
 with DAG(
     dag_id="medallion_daily_pipeline",
     description="Parameterized daily Medallion Lakehouse pipeline (starter scaffold)",
@@ -53,33 +64,66 @@ with DAG(
     max_active_runs=1,
     tags=["lakehouse", "medallion", "spark"],
 ) as dag:
-    # TODO (Student Deliverable): Extend landing file checks to validate daily batch
-    # partitions for `employees`, `timesheets`, `invoices`, `expenses`, `crm_events`,
-    # and weekday-only `fx_rates` (skipping Saturdays/Sundays).
     sense_landing_files = BashOperator(
         task_id="sense_landing_files",
         bash_command=(
-            'test -f "${LANDING_ROOT:-/opt/workspace/data/landing}/clients/clients.csv" '
-            '|| { echo "Missing clients.csv in LANDING_ROOT"; exit 1; }'
+            'ROOT="${LANDING_ROOT:-/opt/workspace/data/landing}"\n'
+            'case "$ROOT" in\n'
+            "  s3a://*|s3://*)\n"
+            '    echo "Remote object-store landing root ($ROOT); skipping local file checks."\n'
+            "    exit 0\n"
+            "    ;;\n"
+            "esac\n"
+            "for f in \\\n"
+            '  "$ROOT/clients/clients.csv" \\\n'
+            '  "$ROOT/projects/projects.csv" \\\n'
+            '  "$ROOT/survey_questions/survey_questions.json" \\\n'
+            '  "$ROOT/employees/date={{ ds }}/part-000.csv" \\\n'
+            '  "$ROOT/timesheets/date={{ ds }}/part-000.parquet" \\\n'
+            '  "$ROOT/invoices/date={{ ds }}/part-000.jsonl" \\\n'
+            '  "$ROOT/expenses/date={{ ds }}/part-000.csv" \\\n'
+            '  "$ROOT/crm_events/date={{ ds }}/part-000.jsonl"\n'
+            "do\n"
+            '  test -f "$f" || { echo "Missing required landing file: $f"; exit 1; }\n'
+            "done\n"
+            'dow=$(date -d "{{ ds }}" +%u)\n'
+            'if [ "$dow" -le 5 ]; then\n'
+            '  fx_file="$ROOT/fx_rates/date={{ ds }}/part-000.json"\n'
+            '  test -f "$fx_file" || { echo "Missing weekday fx_rates file: $fx_file"; exit 1; }\n'
+            "else\n"
+            '  echo "Weekend ({{ ds }}, dow=$dow): skipping fx_rates landing check."\n'
+            "fi"
         ),
     )
 
     with TaskGroup(group_id="bronze_ingest") as bronze_ingest:
         ingest_clients = BashOperator(
             task_id="ingest_clients",
-            bash_command=(
-                'spark-submit --master "${SPARK_MASTER_URL:-spark://spark-master:7077}" '
-                '/opt/workspace/spark_jobs/bronze/ingest_clients.py --batch-date "{{ ds }}"'
+            bash_command=_spark_submit_cmd("/opt/workspace/spark_jobs/bronze/ingest_clients.py"),
+        )
+        ingest_reference = BashOperator(
+            task_id="ingest_reference",
+            bash_command=_spark_submit_cmd("/opt/workspace/spark_jobs/bronze/ingest_reference.py"),
+        )
+        ingest_hr = BashOperator(
+            task_id="ingest_hr",
+            bash_command=_spark_submit_cmd("/opt/workspace/spark_jobs/bronze/ingest_hr.py"),
+        )
+        ingest_finance = BashOperator(
+            task_id="ingest_finance",
+            bash_command=_spark_submit_cmd("/opt/workspace/spark_jobs/bronze/ingest_finance.py"),
+        )
+        ingest_crm_surveys = BashOperator(
+            task_id="ingest_crm_surveys",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/bronze/ingest_crm_surveys.py"
             ),
         )
-        # TODO: Replace these placeholders with BashOperator / SparkSubmitOperator tasks.
-        ingest_reference_todo = EmptyOperator(task_id="ingest_reference_todo")
-        ingest_hr_todo = EmptyOperator(task_id="ingest_hr_todo")
-        ingest_finance_todo = EmptyOperator(task_id="ingest_finance_todo")
-        ingest_crm_surveys_todo = EmptyOperator(task_id="ingest_crm_surveys_todo")
 
-    # TODO: Wire Bronze DQ gate validating mandatory daily partitions & row counts.
-    dq_bronze_gate = EmptyOperator(task_id="dq_bronze_gate")
+    dq_bronze_gate = BashOperator(
+        task_id="dq_bronze_gate",
+        bash_command=_spark_submit_cmd("/opt/workspace/dq/bronze_gate.py", include_run_id=True),
+    )
 
     with TaskGroup(group_id="silver_transform") as silver_transform:
         # Dimensions & FX rates
