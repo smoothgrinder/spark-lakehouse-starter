@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import uuid
 
+from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
@@ -317,6 +318,10 @@ def run(
     resp_quarantine_path = join_path(lakehouse, "silver_quarantine", "survey_responses")
     ans_quarantine_path = join_path(lakehouse, "silver_quarantine", "survey_answers")
     audit_path = join_path(lakehouse, "dq", "dq_audit_results")
+
+    if not DeltaTable.isDeltaTable(spark, bronze_path):
+        print(f"[{RESPONSES_TABLE}] Bronze table missing at {bronze_path}; skipping {batch_date}")
+        return None
 
     bronze_day = (
         spark.read.format("delta")
