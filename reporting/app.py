@@ -13,18 +13,28 @@ import streamlit as st
 from reporting.db import (
     get_lakehouse_root,
     get_table_row_count,
-    read_delta_table,
     table_exists,
 )
+from reporting.views import comment_insights, dq_health
 
 EXPECTED_TABLES: list[tuple[str, str, str]] = [
-    ("Reference Silver", "silver/silver_clients", "Reference starter table"),
     ("DQ Audit", "dq/dq_audit_results", "Pipeline data quality audit log"),
+    ("Silver", "silver/silver_clients", "Clients dimension (reference job)"),
+    ("Silver", "silver/silver_employees_scd2", "Employees SCD Type 2 history"),
+    ("Silver", "silver/silver_timesheets", "Deduplicated, validated timesheets"),
+    ("Silver", "silver/silver_fx_rates_daily", "FX calendar spine with forward-fill"),
+    ("Silver", "silver/silver_projects", "Projects dimension"),
+    ("Silver", "silver/silver_invoices", "Invoices in EUR incl. credit notes"),
+    ("Silver", "silver/silver_expenses", "Deduplicated expenses in EUR"),
+    ("Silver", "silver/silver_crm_events", "Typed CRM events with client tier"),
+    ("Silver", "silver/silver_survey_responses", "Deduplicated eNPS survey responses"),
+    ("Silver", "silver/silver_survey_answers", "Exploded survey answers"),
     ("Gold", "gold/gold_project_profitability", "Project revenue, labor cost & margin"),
     ("Gold", "gold/gold_department_finance", "Department expenses & utilization"),
     ("Gold", "gold/gold_client_engagement", "CRM events, API latency & ARR delta"),
     ("Gold", "gold/gold_hr_enps_analytics", "eNPS, Q02-Q10 drivers & attrition"),
     ("Gold", "gold/gold_employee_churn_features", "Point-in-time ML churn features"),
+    ("Gold", "gold/gold_survey_comment_sentiment", "Comment sentiment & topics (NLP bonus)"),
 ]
 
 
@@ -116,6 +126,8 @@ def main() -> None:
             "- Attrition breakdown by department, `work_mode`, and `compa_ratio` bucket\n"
             "- Filterable written employee comments"
         )
+        # NLP bonus section (Role D); Role A moves this call into reporting/views/hr.py.
+        comment_insights.render()
 
     with tab_crm:
         st.subheader("CRM Client Engagement (TODO)")
@@ -128,18 +140,7 @@ def main() -> None:
         )
 
     with tab_dq:
-        st.subheader("Pipeline & Data Quality Health (TODO)")
-        st.warning(
-            "TODO: Build interactive DQ health charts, daily ingested vs. quarantined "
-            "metrics, and rule/table failure breakdowns from `dq/dq_audit_results` "
-            "and `silver_quarantine/*`."
-        )
-        audit_df = read_delta_table("dq/dq_audit_results", limit=200)
-        if audit_df is not None:
-            st.caption("Preview of `dq/dq_audit_results` (DuckDB `delta_scan` connectivity check):")
-            st.dataframe(audit_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No `dq/dq_audit_results` table found yet.")
+        dq_health.render()
 
 
 if __name__ == "__main__":

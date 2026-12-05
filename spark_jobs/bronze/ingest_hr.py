@@ -1,25 +1,56 @@
-"""Bronze ingestion skeleton for HR domain (`employees` CSV and `timesheets` Parquet).
+"""Bronze ingestion for the HR domain: `employees` (daily CSV) and `timesheets` (daily Parquet).
 
-TODO (Student Deliverable):
-1. Read daily Hive-partitioned files for `batch_date`:
-   - `<landing_root>/employees/date=<batch_date>/part-000.csv`
-   - `<landing_root>/timesheets/date=<batch_date>/part-000.parquet`
-2. Preserve raw values with zero lossy transformations.
-3. Append `_batch_date`, `_ingested_at`, `_source_file`.
-4. Write idempotently partitioned by `_batch_date` (replace only `batch_date`
-   via `replaceWhere` or Delta `delete` + `append`) to `bronze/employees` and
-   `bronze/timesheets`.
+- `employees/date=<batch_date>/part-000.csv` -> `bronze/employees` (every daily snapshot is
+  kept as its own `_batch_date` partition; Silver builds SCD Type 2 from them)
+- `timesheets/date=<batch_date>/part-000.parquet` -> `bronze/timesheets` (native Parquet types)
 
-Reference: `docs/STUDENT_ASSIGNMENT.md` (Sections 3.2, 4.2.A) and `docs/SANITY_CHECKS.md`.
+Duplicates and anomalies (hours <= 0 / > 24, NULL project_id, zombie entries) are kept
+as delivered; they are measured here and handled in Silver.
+See `spark_jobs/bronze/common.py` for the shared Bronze contract.
 """
 
 from __future__ import annotations
 
-import argparse
-
 from pyspark.sql import SparkSession
 
-from spark_jobs.common.spark_session import get_spark_session
+from spark_jobs.bronze.common import (
+    BronzeDataset,
+    ingest_datasets,
+    parse_bronze_args,
+    read_csv_raw,
+    read_parquet_native,
+    run_bronze_cli,
+)
+
+EMPLOYEES = BronzeDataset(
+    name="employees",
+    reader=read_csv_raw,
+    required_columns=(
+        "emp_id",
+        "full_name",
+        "department",
+        "role",
+        "seniority_level",
+        "hourly_rate_eur",
+        "hire_date",
+        "last_promotion_date",
+        "work_mode",
+        "distance_km",
+        "manager_id",
+        "is_active",
+        "termination_date",
+        "churn_type",
+        "snapshot_date",
+    ),
+    key_columns=("emp_id",),
+)
+TIMESHEETS = BronzeDataset(
+    name="timesheets",
+    reader=read_parquet_native,
+    required_columns=("ts_id", "emp_id", "project_id", "work_date", "hours"),
+    key_columns=("ts_id",),
+)
+DATASETS = (EMPLOYEES, TIMESHEETS)
 
 
 def run(
@@ -27,23 +58,26 @@ def run(
     batch_date: str,
     landing_root: str | None = None,
     lakehouse_root: str | None = None,
-) -> None:
-    """TODO: Implement Bronze ingestion for `employees` and `timesheets`."""
-    raise NotImplementedError("TODO: Implement Bronze HR ingestion for employees and timesheets.")
+    run_id: str | None = None,
+) -> dict[str, int]:
+    """Ingest all datasets of this job for `batch_date`; returns rows written per table."""
+    return ingest_datasets(
+        spark,
+        DATASETS,
+        batch_date,
+        landing_root=landing_root,
+        lakehouse_root=lakehouse_root,
+        run_id=run_id,
+    )
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ingest HR datasets into Bronze Delta.")
-    parser.add_argument("--batch-date", required=True, help="Logical batch date (YYYY-MM-DD).")
-    parser.add_argument("--landing-root", default=None, help="Override Landing Zone path.")
-    parser.add_argument("--lakehouse-root", default=None, help="Override Lakehouse root path.")
-    return parser.parse_args()
+def main() -> None:
+    run_bronze_cli(
+        "bronze-ingest-hr",
+        DATASETS,
+        parse_bronze_args("Ingest employees & timesheets into Bronze Delta."),
+    )
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    spark = get_spark_session("bronze-ingest-hr")
-    try:
-        run(spark, args.batch_date, args.landing_root, args.lakehouse_root)
-    finally:
-        spark.stop()
+    main()

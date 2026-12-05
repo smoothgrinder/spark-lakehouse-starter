@@ -128,13 +128,16 @@ def test_transform_clients_silver_quarantine_dq_audit_and_idempotency(
     assert ("missing_client_id",) in reasons
     assert ("invalid_client_tier",) in reasons
 
-    # DQ audit results: schema matches DQ_AUDIT_SCHEMA and contains 1 PASS record after re-run.
+    # DQ audit results: schema matches DQ_AUDIT_SCHEMA and contains 1 Silver PASS record
+    # after re-run (Bronze ingestion writes its own `layer = 'bronze'` audit rows).
     assert audit_df.schema.names == DQ_AUDIT_SCHEMA.names
     assert [f.dataType for f in audit_df.schema.fields] == [
         f.dataType for f in DQ_AUDIT_SCHEMA.fields
     ]
-    assert audit_df.count() == 1
-    audit_row = audit_df.first()
+    assert audit_df.filter("layer = 'bronze' AND table_name = 'clients'").count() > 0
+    silver_audit_df = audit_df.filter("layer = 'silver'")
+    assert silver_audit_df.count() == 1
+    audit_row = silver_audit_df.first()
     assert audit_row["run_id"] == "test-run-2"
     assert audit_row["check_name"] == "not_null_client_id"
     assert audit_row["status"] == "PASS"

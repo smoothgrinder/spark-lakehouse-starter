@@ -61,3 +61,27 @@ def read_delta_table(relative_path: str, limit: int | None = None) -> pd.DataFra
         query += f" LIMIT {int(limit)}"
     with _connect_with_delta() as conn:
         return conn.execute(query).df()
+
+
+def list_delta_tables(layer_dir: str) -> list[str]:
+    """Relative paths of the Delta tables directly under `layer_dir` (e.g. `silver_quarantine`)."""
+    base = resolve_table_path(layer_dir)
+    if not base.is_dir():
+        return []
+    return sorted(
+        f"{layer_dir}/{child.name}"
+        for child in base.iterdir()
+        if child.is_dir() and (child / "_delta_log").is_dir()
+    )
+
+
+def query_delta(relative_path: str, sql: str) -> pd.DataFrame | None:
+    """Run `sql` against one Delta table referenced as `{table}`; None if the table is missing.
+
+    Example: `query_delta("dq/dq_audit_results", "SELECT layer, COUNT(*) FROM {table} GROUP BY 1")`.
+    """
+    if not table_exists(relative_path):
+        return None
+    table_sql = _delta_scan_sql(resolve_table_path(relative_path))
+    with _connect_with_delta() as conn:
+        return conn.execute(sql.replace("{table}", table_sql)).df()

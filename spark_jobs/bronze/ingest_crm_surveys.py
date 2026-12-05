@@ -1,25 +1,50 @@
-"""Bronze ingestion skeleton for `crm_events` and `employee_surveys` (JSONL batches).
+"""Bronze ingestion for `crm_events` and `employee_surveys` (daily JSONL batches).
 
-TODO (Student Deliverable):
-1. Read `<landing_root>/crm_events/date=<batch_date>/part-000.jsonl`, preserving
-   the polymorphic `payload` JSON untouched (read as raw string or map/struct
-   without dropping event-specific fields).
-2. Read `<landing_root>/employee_surveys/date=<batch_date>/part-000.jsonl`
-   (note: pulse surveys only drop on survey wave dates, e.g. Days 9-16 for Wave 1;
-   handle dates without survey drops gracefully!).
-3. Append `_batch_date`, `_ingested_at`, `_source_file` and write idempotently
-   partitioned by `_batch_date` to `bronze/crm_events` and `bronze/employee_surveys`.
+- `crm_events/date=<batch_date>/part-000.jsonl` -> `bronze/crm_events`: the polymorphic
+  nested `payload` object is kept as raw JSON text (parsed per `event_type` in Silver).
+- `employee_surveys/date=<batch_date>/part-000.jsonl` -> `bronze/employee_surveys`: the
+  nested `answers` array is kept as raw JSON text. Surveys arrive only on pulse-wave
+  days, so a missing partition is allowed (logged as PASS with 0 rows).
 
-Reference: `docs/STUDENT_ASSIGNMENT.md` (Sections 3.1, 3.3, 4.2.A) and `docs/SANITY_CHECKS.md`.
+Both tables also keep the full raw line in `_raw_record`.
+See `spark_jobs/bronze/common.py` for the shared Bronze contract.
 """
 
 from __future__ import annotations
 
-import argparse
-
 from pyspark.sql import SparkSession
 
-from spark_jobs.common.spark_session import get_spark_session
+from spark_jobs.bronze.common import (
+    BronzeDataset,
+    ingest_datasets,
+    jsonl_reader,
+    parse_bronze_args,
+    run_bronze_cli,
+)
+
+CRM_EVENTS = BronzeDataset(
+    name="crm_events",
+    reader=jsonl_reader(("event_id", "client_id", "event_type", "timestamp", "payload")),
+    required_columns=("event_id", "client_id", "event_type", "timestamp", "payload"),
+    key_columns=("event_id",),
+)
+EMPLOYEE_SURVEYS = BronzeDataset(
+    name="employee_surveys",
+    reader=jsonl_reader(
+        ("survey_id", "emp_id", "submitted_at", "enps_score", "overall_comment", "answers")
+    ),
+    required_columns=(
+        "survey_id",
+        "emp_id",
+        "submitted_at",
+        "enps_score",
+        "overall_comment",
+        "answers",
+    ),
+    key_columns=("survey_id",),
+    optional=True,
+)
+DATASETS = (CRM_EVENTS, EMPLOYEE_SURVEYS)
 
 
 def run(
@@ -27,23 +52,26 @@ def run(
     batch_date: str,
     landing_root: str | None = None,
     lakehouse_root: str | None = None,
-) -> None:
-    """TODO: Implement Bronze ingestion for `crm_events` and `employee_surveys`."""
-    raise NotImplementedError("TODO: Implement Bronze CRM & Surveys ingestion.")
+    run_id: str | None = None,
+) -> dict[str, int]:
+    """Ingest all datasets of this job for `batch_date`; returns rows written per table."""
+    return ingest_datasets(
+        spark,
+        DATASETS,
+        batch_date,
+        landing_root=landing_root,
+        lakehouse_root=lakehouse_root,
+        run_id=run_id,
+    )
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ingest CRM & Survey datasets into Bronze Delta.")
-    parser.add_argument("--batch-date", required=True, help="Logical batch date (YYYY-MM-DD).")
-    parser.add_argument("--landing-root", default=None, help="Override Landing Zone path.")
-    parser.add_argument("--lakehouse-root", default=None, help="Override Lakehouse root path.")
-    return parser.parse_args()
+def main() -> None:
+    run_bronze_cli(
+        "bronze-ingest-crm-surveys",
+        DATASETS,
+        parse_bronze_args("Ingest crm_events & employee_surveys into Bronze Delta."),
+    )
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    spark = get_spark_session("bronze-ingest-crm-surveys")
-    try:
-        run(spark, args.batch_date, args.landing_root, args.lakehouse_root)
-    finally:
-        spark.stop()
+    main()

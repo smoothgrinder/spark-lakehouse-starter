@@ -31,6 +31,9 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    # Spark drivers run inside the Airflow container; on a 2-core laptop a busy driver can
+    # starve the task heartbeat. Tolerate 15 min instead of the default 5 min.
+    AIRFLOW__SCHEDULER__SCHEDULER_ZOMBIE_TASK_THRESHOLD: "900"
     <<: *spark-env
   volumes:
     - ./dags:/opt/airflow/dags

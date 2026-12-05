@@ -1,25 +1,42 @@
-"""Bronze ingestion skeleton for `projects` and `survey_questions` (full-load reference datasets).
+"""Bronze ingestion for the full-load reference datasets `projects` and `survey_questions`.
 
-TODO (Student Deliverable):
-1. Ingest `<landing_root>/projects/projects.csv` (header=True, explicit schema:
-   `project_id`, `client_id`, `budget_eur`, `status`).
-2. Ingest `<landing_root>/survey_questions/survey_questions.json` (multiline JSON array
-   of 10 question definitions: `question_id`, `dimension`, `scale_min`, `scale_max`,
-   `prompt_text`).
-3. Append standardized Bronze metadata (`_batch_date`, `_ingested_at`, `_source_file`).
-4. Write idempotently to `<lakehouse_root>/bronze/projects` and
-   `<lakehouse_root>/bronze/survey_questions` (Delta Lake).
+- `projects/projects.csv` (CSV, full load) -> `bronze/projects`
+- `survey_questions/survey_questions.json` (one JSON array of 10 questions)
+  -> `bronze/survey_questions`
 
-Reference: `docs/STUDENT_ASSIGNMENT.md` (Sections 3.1, 3.3, 4.2.A) and `docs/SANITY_CHECKS.md`.
+Full loads overwrite the Delta table on every run (idempotent; older snapshots stay
+available through Delta time travel). All business columns are kept as raw strings.
+See `spark_jobs/bronze/common.py` for the shared Bronze contract.
 """
 
 from __future__ import annotations
 
-import argparse
-
 from pyspark.sql import SparkSession
 
-from spark_jobs.common.spark_session import get_spark_session
+from spark_jobs.bronze.common import (
+    BronzeDataset,
+    ingest_datasets,
+    json_array_reader,
+    parse_bronze_args,
+    read_csv_raw,
+    run_bronze_cli,
+)
+
+PROJECTS = BronzeDataset(
+    name="projects",
+    reader=read_csv_raw,
+    required_columns=("project_id", "client_id", "budget_eur", "status"),
+    key_columns=("project_id",),
+    full_load_file="projects.csv",
+)
+SURVEY_QUESTIONS = BronzeDataset(
+    name="survey_questions",
+    reader=json_array_reader(("question_id", "dimension", "scale_min", "scale_max", "prompt_text")),
+    required_columns=("question_id", "dimension", "scale_min", "scale_max", "prompt_text"),
+    key_columns=("question_id",),
+    full_load_file="survey_questions.json",
+)
+DATASETS = (PROJECTS, SURVEY_QUESTIONS)
 
 
 def run(
@@ -27,25 +44,26 @@ def run(
     batch_date: str,
     landing_root: str | None = None,
     lakehouse_root: str | None = None,
-) -> None:
-    """TODO: Implement Bronze ingestion for `projects` and `survey_questions`."""
-    raise NotImplementedError(
-        "TODO: Implement Bronze ingestion for projects & survey_questions (see ingest_clients.py)."
+    run_id: str | None = None,
+) -> dict[str, int]:
+    """Ingest all datasets of this job for `batch_date`; returns rows written per table."""
+    return ingest_datasets(
+        spark,
+        DATASETS,
+        batch_date,
+        landing_root=landing_root,
+        lakehouse_root=lakehouse_root,
+        run_id=run_id,
     )
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ingest reference datasets into Bronze Delta.")
-    parser.add_argument("--batch-date", required=True, help="Logical batch date (YYYY-MM-DD).")
-    parser.add_argument("--landing-root", default=None, help="Override Landing Zone path.")
-    parser.add_argument("--lakehouse-root", default=None, help="Override Lakehouse root path.")
-    return parser.parse_args()
+def main() -> None:
+    run_bronze_cli(
+        "bronze-ingest-reference",
+        DATASETS,
+        parse_bronze_args("Ingest projects & survey_questions into Bronze Delta."),
+    )
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    spark = get_spark_session("bronze-ingest-reference")
-    try:
-        run(spark, args.batch_date, args.landing_root, args.lakehouse_root)
-    finally:
-        spark.stop()
+    main()

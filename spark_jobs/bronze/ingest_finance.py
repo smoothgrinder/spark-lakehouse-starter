@@ -1,27 +1,59 @@
-"""Bronze ingestion skeleton for Finance domain (`fx_rates`, `invoices`, `expenses`).
+"""Bronze ingestion for the Finance domain: `fx_rates`, `invoices`, `expenses`.
 
-TODO (Student Deliverable):
-1. Read daily Hive-partitioned files for `batch_date`:
-   - `<landing_root>/fx_rates/date=<batch_date>/part-000.json`
-     IMPORTANT: `fx_rates` is delivered on **weekdays only** (no Saturday/Sunday
-     files). Handle missing weekend `fx_rates` partitions gracefully without failing!
-   - `<landing_root>/invoices/date=<batch_date>/part-000.jsonl`
-     Keep raw `issued_at` and `paid_at` strings (ISO & `DD.MM.YYYY`) unchanged in Bronze.
-   - `<landing_root>/expenses/date=<batch_date>/part-000.csv`
-2. Append `_batch_date`, `_ingested_at`, `_source_file`.
-3. Write idempotently partitioned by `_batch_date` to `bronze/fx_rates`,
-   `bronze/invoices`, and `bronze/expenses`.
+- `fx_rates/date=<batch_date>/part-000.json` (JSON array, 6 currency pairs, **weekdays only**)
+  -> `bronze/fx_rates`. A missing Saturday/Sunday partition is expected: the job succeeds,
+  writes nothing and logs a PASS `non_empty_partition` check. A missing weekday fails.
+- `invoices/date=<batch_date>/part-000.jsonl` -> `bronze/invoices`: `issued_at` / `paid_at`
+  keep the raw ISO and `DD.MM.YYYY` strings; negative amounts (credit notes) are kept.
+- `expenses/date=<batch_date>/part-000.csv` -> `bronze/expenses`.
 
-Reference: `docs/STUDENT_ASSIGNMENT.md` (Sections 3.4, 4.2.A) and `docs/SANITY_CHECKS.md`.
+See `spark_jobs/bronze/common.py` for the shared Bronze contract.
 """
 
 from __future__ import annotations
 
-import argparse
-
 from pyspark.sql import SparkSession
 
-from spark_jobs.common.spark_session import get_spark_session
+from spark_jobs.bronze.common import (
+    BronzeDataset,
+    ingest_datasets,
+    json_array_reader,
+    jsonl_reader,
+    parse_bronze_args,
+    read_csv_raw,
+    run_bronze_cli,
+)
+
+FX_RATES = BronzeDataset(
+    name="fx_rates",
+    reader=json_array_reader(("rate_date", "currency_from", "currency_to", "rate")),
+    required_columns=("rate_date", "currency_from", "currency_to", "rate"),
+    key_columns=("rate_date", "currency_from", "currency_to"),
+    weekdays_only=True,
+)
+INVOICES = BronzeDataset(
+    name="invoices",
+    reader=jsonl_reader(
+        ("inv_id", "client_id", "project_id", "amount", "currency", "issued_at", "paid_at")
+    ),
+    required_columns=(
+        "inv_id",
+        "client_id",
+        "project_id",
+        "amount",
+        "currency",
+        "issued_at",
+        "paid_at",
+    ),
+    key_columns=("inv_id",),
+)
+EXPENSES = BronzeDataset(
+    name="expenses",
+    reader=read_csv_raw,
+    required_columns=("exp_id", "department", "category", "amount", "currency", "expense_date"),
+    key_columns=("exp_id",),
+)
+DATASETS = (FX_RATES, INVOICES, EXPENSES)
 
 
 def run(
@@ -29,23 +61,26 @@ def run(
     batch_date: str,
     landing_root: str | None = None,
     lakehouse_root: str | None = None,
-) -> None:
-    """TODO: Implement Bronze ingestion for `fx_rates`, `invoices`, and `expenses`."""
-    raise NotImplementedError("TODO: Implement Bronze Finance ingestion.")
+    run_id: str | None = None,
+) -> dict[str, int]:
+    """Ingest all datasets of this job for `batch_date`; returns rows written per table."""
+    return ingest_datasets(
+        spark,
+        DATASETS,
+        batch_date,
+        landing_root=landing_root,
+        lakehouse_root=lakehouse_root,
+        run_id=run_id,
+    )
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ingest Finance datasets into Bronze Delta.")
-    parser.add_argument("--batch-date", required=True, help="Logical batch date (YYYY-MM-DD).")
-    parser.add_argument("--landing-root", default=None, help="Override Landing Zone path.")
-    parser.add_argument("--lakehouse-root", default=None, help="Override Lakehouse root path.")
-    return parser.parse_args()
+def main() -> None:
+    run_bronze_cli(
+        "bronze-ingest-finance",
+        DATASETS,
+        parse_bronze_args("Ingest fx_rates, invoices & expenses into Bronze Delta."),
+    )
 
 
 if __name__ == "__main__":
-    args = parse_args()
-    spark = get_spark_session("bronze-ingest-finance")
-    try:
-        run(spark, args.batch_date, args.landing_root, args.lakehouse_root)
-    finally:
-        spark.stop()
+    main()
