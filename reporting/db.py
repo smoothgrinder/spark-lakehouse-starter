@@ -51,6 +51,21 @@ def get_table_row_count(relative_path: str) -> int | None:
     return int(result[0]) if result is not None else 0
 
 
+def get_column_max(relative_path: str, column: str) -> object | None:
+    """Return `MAX(column)` of a Delta table, or None if the table or column is missing."""
+    if not table_exists(relative_path):
+        return None
+    table_dir = resolve_table_path(relative_path)
+    quoted = '"' + column.replace('"', '""') + '"'
+    try:
+        with _connect_with_delta() as conn:
+            result = conn.execute(f"SELECT MAX({quoted}) FROM {_delta_scan_sql(table_dir)}")
+            row = result.fetchone()
+    except duckdb.Error:
+        return None
+    return row[0] if row is not None else None
+
+
 def read_delta_table(relative_path: str, limit: int | None = None) -> pd.DataFrame | None:
     """Read a Delta table into a pandas DataFrame, or return None if missing."""
     if not table_exists(relative_path):

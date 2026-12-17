@@ -25,16 +25,42 @@ flowchart LR
 
 ## 2. Storage Format & Partitioning Strategy
 
-<!-- TODO: Document your Delta Lake directory structure, partitioning keys, and idempotent write strategy (e.g., overwrite vs. replaceWhere / Delta MERGE / delete+append by _batch_date). -->
+All tables are Delta Lake under `LAKEHOUSE_ROOT` (`./lakehouse` locally, `/opt/workspace/lakehouse` in
+Docker, or an `s3a://` URI). Paths are built with `common/spark_session.join_path`, so the same code runs on
+local disk and on MinIO/S3. Every write is keyed on the Airflow logical date (`--batch-date {{ ds }}`), so
+re-running a date gives the same result and the 200-day backfill can be repeated safely.
 
 | Layer | Path Pattern | Partition Column(s) | Write / Idempotency Strategy |
 | :--- | :--- | :--- | :--- |
 | **Bronze (Full Load)** | `lakehouse/bronze/<table>` | None | Overwrite snapshot |
 | **Bronze (Daily Batch)** | `lakehouse/bronze/<table>` | `_batch_date` | Delta overwrite with `replaceWhere _batch_date = '<date>'` (`common/bronze_io.write_daily`); a missing source file is skipped, never written as an empty frame |
-| **Silver** | `lakehouse/silver/<table>` | <!-- TODO --> | <!-- TODO --> |
-| **Silver Quarantine** | `lakehouse/silver_quarantine/<table>` | `_batch_date` | Delete `_batch_date` + append |
-| **Gold** | `lakehouse/gold/<table>` | <!-- TODO --> | <!-- TODO --> |
+| **Silver (daily facts)**: `silver_timesheets`, `silver_invoices`, `silver_expenses`, `silver_fx_rates_daily`, `silver_crm_events`, `silver_survey_responses`, `silver_survey_answers` | `lakehouse/silver/<table>` | `_batch_date` | Only that day's Bronze partition is read and the day is replaced with `replaceWhere _batch_date = '<date>'` (`write_daily`); other days are untouched. A day with no Bronze rows (e.g. survey days outside a wave) is skipped, so a re-run can never blank an existing day. FX is the exception on the read side: it reads all Bronze history up to the date for LOCF, but still writes only the `batch_date` rows. |
+| **Silver (rebuilt dimensions)**: `silver_clients`, `silver_projects`, `silver_employees_scd2` | `lakehouse/silver/<table>` | None | Full overwrite (`mode("overwrite")` + `overwriteSchema`). `clients` / `projects` are full snapshots in Bronze. SCD2 is rebuilt from all Bronze snapshots with `_batch_date <= batch_date` (section 3), so it is deterministic for a date, and a backfill run in date order reproduces each day's history. |
+| **Silver Quarantine** | `lakehouse/silver_quarantine/<table>` | `_batch_date` | Same day-level replacement as the Silver table it belongs to (`write_daily`; `clients` uses the equivalent Delta delete of `_batch_date` + append). Rows keep the Bronze columns plus a `dq_reasons` array. |
+| **Gold** (5 marts) | `lakehouse/gold/<table>` | None | **As-of rebuild:** each run reads Silver rows whose business date is `<= batch_date` (`work_date`, `issued_date`, `expense_date`, `event_date`, …) and fully overwrites the mart (`mode("overwrite")` + `overwriteSchema`). Every row carries `_as_of_date`, `_run_id`, `_gold_updated_at`. Re-running a date gives the identical table; running the holdout days in order just extends it. |
 | **DQ Audit** | `lakehouse/dq/dq_audit_results` | `batch_date` | Delete `(batch_date, layer, table_name)` + append |
+
+**Partition key: `_batch_date`, not the business date.** Bronze and Silver daily tables are partitioned by
+the load date so a run touches exactly one partition and the `replaceWhere` predicate matches the
+orchestration unit 1:1. `write_daily` rejects rows whose `_batch_date` differs from the run date, so a bug
+can't write into another day. Late or back-dated business dates (e.g. an invoice issued on an earlier day)
+stay in the partition of the day they arrived. Gold filters on the business date, so they still land
+in the right month.
+
+**Why Gold is rebuilt as of the date and not partitioned.**
+- Several Gold metrics are cumulative or need full history: `labor_cost_to_date_eur` and budget burn in
+  `gold_project_profitability` (window over all months of a project), month-level headcount and utilization
+  in `gold_department_finance`, wave-level eNPS, and the point-in-time churn snapshot. A daily
+  `replaceWhere` would have to recompute earlier months anyway when a late Silver row arrives.
+- The marts are small: `gold_project_profitability` has 800 rows for days 1–14 and about one row per
+  project and month after 200 days. A full rebuild takes seconds, and partitioning by month would only
+  create many tiny files.
+- DuckDB in the dashboard reads each mart with one `delta_scan`. Partition pruning would not help it.
+- Because the input is filtered to `<= batch_date`, a past date can be re-run to reproduce what the mart
+  looked like on that day (backfill and the idempotency re-run).
+
+**Concurrency.** Gold and SCD2 overwrites read the whole Silver history. So the DAG runs backfill dates in
+order (`max_active_runs=1` in `dags/medallion_daily_dag.py`), and two runs never overwrite the same table at the same time.
 
 ---
 

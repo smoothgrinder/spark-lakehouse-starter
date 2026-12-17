@@ -1,60 +1,144 @@
-"""Streamlit Reporting Skeleton for the CorpTech Enterprise Lakehouse.
+"""Streamlit dashboard for the CorpTech Enterprise Lakehouse.
 
-Students must build out the 4 required business & DQ views in this module
-(or split into sub-modules) reading strictly from Gold tables and
-`dq_audit_results` via `reporting.db`.
+Reads only Gold tables and `dq/dq_audit_results` through DuckDB `delta_scan` (`reporting.db`).
+
+Each tab lives in its own module `reporting/views/<module>.py` with a `render() -> None`
+function, owned by one person (see `VIEWS`). The frame imports every module safely:
+- the file does not exist yet  -> the tab shows "coming soon";
+- the file fails to import, has no `render()`, or `render()` raises -> the tab shows the error,
+  and every other tab keeps working.
+
+Shared filters (the period) are drawn in the sidebar; views read them via `reporting.filters`.
 """
 
 from __future__ import annotations
 
+import importlib
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+
 import pandas as pd
 import streamlit as st
 
-from reporting.db import (
-    get_lakehouse_root,
-    get_table_row_count,
-    read_delta_table,
-    table_exists,
+from reporting.db import get_column_max, get_lakehouse_root, get_table_row_count, table_exists
+from reporting.filters import render_period_filter
+
+
+@dataclass(frozen=True)
+class ViewSpec:
+    label: str
+    module: str
+    owner: str
+    sources: str
+
+
+VIEWS: tuple[ViewSpec, ...] = (
+    ViewSpec(
+        "1. Finance & Profitability",
+        "finance",
+        "Krystof",
+        "gold_project_profitability, gold_department_finance",
+    ),
+    ViewSpec("2. HR, Attrition & eNPS", "hr", "David", "gold_hr_enps_analytics"),
+    ViewSpec("3. CRM Engagement", "crm", "Anna", "gold_client_engagement"),
+    ViewSpec("4. Pipeline & DQ Health", "dq", "Barbora", "dq/dq_audit_results"),
+    ViewSpec("Churn model (bonus)", "churn", "Simon", "gold_employee_churn_features"),
 )
 
 EXPECTED_TABLES: list[tuple[str, str, str]] = [
-    ("Reference Silver", "silver/silver_clients", "Reference starter table"),
-    ("DQ Audit", "dq/dq_audit_results", "Pipeline data quality audit log"),
     ("Gold", "gold/gold_project_profitability", "Project revenue, labor cost & margin"),
     ("Gold", "gold/gold_department_finance", "Department expenses & utilization"),
     ("Gold", "gold/gold_client_engagement", "CRM events, API latency & ARR delta"),
     ("Gold", "gold/gold_hr_enps_analytics", "eNPS, Q02-Q10 drivers & attrition"),
     ("Gold", "gold/gold_employee_churn_features", "Point-in-time ML churn features"),
+    ("DQ Audit", "dq/dq_audit_results", "Pipeline data quality audit log"),
 ]
+GOLD_TABLES = [path for layer, path, _ in EXPECTED_TABLES if layer == "Gold"]
+
+ViewLoad = tuple[Callable[[], None] | None, str | None]
 
 
-def render_overview_tab() -> None:
-    """Render the Lakehouse status overview home page."""
-    st.subheader("Lakehouse Table Availability")
-    st.caption(f"Reading Delta Lake tables from `{get_lakehouse_root().resolve()}`")
+def load_view(module: str) -> ViewLoad:
+    """Import `reporting.views.<module>` and return `(render, error)`.
 
+    `(None, None)` means the file does not exist yet (coming soon). `(None, error)` means it
+    exists but cannot be used. Any import problem is caught so one broken tab can't take
+    down the dashboard.
+    """
+    name = f"reporting.views.{module}"
+    try:
+        mod = importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name == name:
+            return None, None
+        return None, f"`{name}` failed to import: {type(exc).__name__}: {exc}"
+    except Exception as exc:  # noqa: BLE001 - a teammate's syntax/import error stays in its tab
+        return None, f"`{name}` failed to import: {type(exc).__name__}: {exc}"
+    render = getattr(mod, "render", None)
+    if not callable(render):
+        return None, f"`{name}` has no `render()` function."
+    return render, None
+
+
+def render_view(spec: ViewSpec) -> None:
+    """Show one tab: its view, "coming soon", or the error that stops it."""
+    render, error = load_view(spec.module)
+    if error is not None:
+        st.error(f"The {spec.label} tab could not be loaded. {error}")
+        return
+    if render is None:
+        st.info(
+            f"**Coming soon.** {spec.owner} is building this tab in "
+            f"`reporting/views/{spec.module}.py` (reads {spec.sources})."
+        )
+        return
+    try:
+        render()
+    except Exception as exc:  # noqa: BLE001 - keep the other tabs alive
+        st.error(f"The {spec.label} tab failed while rendering.")
+        st.exception(exc)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def table_status() -> pd.DataFrame:
+    """Availability, row count and latest `_as_of_date` of every expected table."""
     rows: list[dict[str, object]] = []
     for layer, rel_path, description in EXPECTED_TABLES:
         exists = table_exists(rel_path)
-        row_count = get_table_row_count(rel_path) if exists else None
+        as_of = get_column_max(rel_path, "_as_of_date") if exists and layer == "Gold" else None
         rows.append(
             {
                 "Layer": layer,
-                "Table Path": rel_path,
+                "Table": rel_path,
                 "Status": "Ready" if exists else "Not built yet",
-                "Row Count": row_count if row_count is not None else 0,
+                "Rows": get_table_row_count(rel_path) if exists else 0,
+                "As of": as_of,
                 "Purpose": description,
             }
         )
+    return pd.DataFrame(rows)
 
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    st.info(
-        "Next steps: Run the reference `clients` pipeline (`ingest_clients.py` -> "
-        "`transform_clients.py`) to verify `silver/silver_clients` and "
-        "`dq/dq_audit_results` appear as **Ready** above, then implement the "
-        "remaining Bronze, Silver, Gold, and Reporting views."
-    )
+def latest_as_of(status: pd.DataFrame) -> date | None:
+    """Newest `_as_of_date` across the built Gold tables, used as the default period end."""
+    values = pd.to_datetime(status["As of"], errors="coerce").dropna()
+    return values.max().date() if not values.empty else None
+
+
+def render_overview_tab(status: pd.DataFrame) -> None:
+    """Home page: which Gold / DQ tables exist and which tabs are live."""
+    st.subheader("Lakehouse table availability")
+    st.caption(f"Reading Delta tables from `{get_lakehouse_root().resolve()}`")
+    st.dataframe(status, width="stretch", hide_index=True)
+
+    st.subheader("Dashboard tabs")
+    tabs = []
+    for spec in VIEWS:
+        render, error = load_view(spec.module)
+        state = "Error" if error else ("Live" if render else "Coming soon")
+        tabs.append({"Tab": spec.label, "Owner": spec.owner, "Reads": spec.sources, "State": state})
+    st.dataframe(pd.DataFrame(tabs), width="stretch", hide_index=True)
 
 
 def main() -> None:
@@ -63,83 +147,29 @@ def main() -> None:
         page_icon=":bar_chart:",
         layout="wide",
     )
-
     st.title("CorpTech Consulting — Enterprise Lakehouse")
-    st.markdown(
-        "Starter Reporting Layer powered by **Streamlit + DuckDB (`delta_scan`)**. "
-        "Build out the 4 required views below using your Gold & DQ Delta tables."
-    )
+    st.caption("Gold marts and DQ audit results, read with DuckDB `delta_scan`.")
 
+    status = table_status()
     with st.sidebar:
-        st.header("Lakehouse Status")
-        st.code(str(get_lakehouse_root()), language="text")
-        if st.button("Refresh Status"):
-            st.rerun()
+        st.header("Filters")
+        start, end = render_period_filter(latest_as_of(status))
+        st.caption(f"Showing {start:%Y-%m-%d} – {end:%Y-%m-%d}")
         st.divider()
-        for _, rel_path, _ in EXPECTED_TABLES:
-            icon = "Ready" if table_exists(rel_path) else "Missing"
-            st.text(f"[{icon}] {rel_path}")
+        st.header("Lakehouse")
+        st.code(str(get_lakehouse_root()), language="text")
+        if st.button("Refresh data"):
+            st.cache_data.clear()
+            st.rerun()
+        for _, row in status.iterrows():
+            st.text(f"[{'Ready' if row['Status'] == 'Ready' else 'Missing'}] {row['Table']}")
 
-    tab_home, tab_finance, tab_hr, tab_crm, tab_dq = st.tabs(
-        [
-            "Home / Overview",
-            "1. Finance & Profitability",
-            "2. HR, Attrition & eNPS",
-            "3. CRM Engagement",
-            "4. Pipeline & DQ Health",
-        ]
-    )
-
-    with tab_home:
-        render_overview_tab()
-
-    with tab_finance:
-        st.subheader("Finance & Project Profitability (TODO)")
-        st.warning(
-            "TODO: Implement this view reading from `gold/gold_project_profitability` "
-            "and `gold/gold_department_finance`.\n\n"
-            "Required KPIs (see `docs/STUDENT_ASSIGNMENT.md` Section 4.5):\n"
-            "- Net revenue vs. credit notes (EUR)\n"
-            "- Point-in-time labor cost (EUR)\n"
-            "- Top/bottom gross margin projects & budget utilization\n"
-            "- Departmental expense breakdown"
-        )
-
-    with tab_hr:
-        st.subheader("HR, Attrition & eNPS Pulse (TODO)")
-        st.warning(
-            "TODO: Implement this view reading from `gold/gold_hr_enps_analytics` "
-            "(and optional comment insights).\n\n"
-            "Required KPIs (see `docs/STUDENT_ASSIGNMENT.md` Section 4.5):\n"
-            "- Company & departmental eNPS score\n"
-            "- 10-question driver breakdown (`Q02`–`Q10`)\n"
-            "- Attrition breakdown by department, `work_mode`, and `compa_ratio` bucket\n"
-            "- Filterable written employee comments"
-        )
-
-    with tab_crm:
-        st.subheader("CRM Client Engagement (TODO)")
-        st.warning(
-            "TODO: Implement this view reading from `gold/gold_client_engagement`.\n\n"
-            "Required KPIs (see `docs/STUDENT_ASSIGNMENT.md` Section 4.5):\n"
-            "- Event volume by client tier and `event_type`\n"
-            "- `VIP_CORP_001` traffic share\n"
-            "- Average API latency & critical support ticket trends"
-        )
-
-    with tab_dq:
-        st.subheader("Pipeline & Data Quality Health (TODO)")
-        st.warning(
-            "TODO: Build interactive DQ health charts, daily ingested vs. quarantined "
-            "metrics, and rule/table failure breakdowns from `dq/dq_audit_results` "
-            "and `silver_quarantine/*`."
-        )
-        audit_df = read_delta_table("dq/dq_audit_results", limit=200)
-        if audit_df is not None:
-            st.caption("Preview of `dq/dq_audit_results` (DuckDB `delta_scan` connectivity check):")
-            st.dataframe(audit_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No `dq/dq_audit_results` table found yet.")
+    tabs = st.tabs(["Overview", *(spec.label for spec in VIEWS)])
+    with tabs[0]:
+        render_overview_tab(status)
+    for tab, spec in zip(tabs[1:], VIEWS):
+        with tab:
+            render_view(spec)
 
 
 if __name__ == "__main__":
