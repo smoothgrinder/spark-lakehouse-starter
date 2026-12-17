@@ -45,8 +45,11 @@ DEFAULT_ARGS = {
 
 def _spark_submit_cmd(script_path: str, *, include_run_id: bool = False) -> str:
     """Build a parameterized `spark-submit` command for Airflow BashOperator."""
+    # Keep dirs created by Airflow driver (uid 50000) writable by Spark workers (uid 185).
     cmd = (
-        'spark-submit --master "${SPARK_MASTER_URL:-spark://spark-master:7077}" '
+        "umask 000 && spark-submit "
+        '--master "${SPARK_MASTER_URL:-spark://spark-master:7077}" '
+        "--conf spark.hadoop.fs.permissions.umask-mode=000 "
         f'{script_path} --batch-date "{{{{ ds }}}}"'
     )
     if include_run_id:
@@ -186,6 +189,7 @@ with DAG(
             ),
         )
 
+        transform_clients >> transform_reference
         transform_employees_scd2 >> transform_timesheets
         [transform_fx_rates, transform_reference] >> transform_invoices_expenses
         transform_clients >> transform_crm_events

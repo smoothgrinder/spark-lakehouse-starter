@@ -111,35 +111,35 @@ are kept as delivered (an unknown category is quarantined).
 | `timesheets` | `ts_id` | `Window.partitionBy("ts_id").orderBy(hours ASC NULLS LAST, project_id ASC NULLS LAST, _ingested_at DESC)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days): duplicates never cross daily files, copies differ only in `hours`, and in all 23,057 near-duplicate groups the original (first row in the file) has the lowest `hours`. The rule is a pure function of row values, so it is identical across re-runs. Dedup runs before quarantine; `_duplicate_count` keeps the number of raw copies. |
 | `expenses` | `exp_id` | `Window.partitionBy("exp_id").orderBy(amount ASC NULLS LAST, _ingested_at DESC, department, category, currency)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days, `docs/FINANCE_PROFILING.md`): 9,003 duplicated ids, never across daily files; 4,383 are exact repeats and 4,620 differ only in `amount`. In all 4,620 near-duplicate groups the original (first row in the file) has the lowest `amount` and never the highest, so the rule reproduces "keep the first copy" from Bronze columns only (Bronze keeps no row order). Pure function of row values, so identical across re-runs. Dropped copies are counted in `_duplicate_count`, not quarantined. |
 | `employee_surveys` | `survey_id` | <!-- TODO --> | <!-- TODO --> |
+| `crm_events` | `event_id` | `_ingested_at DESC, timestamp DESC NULLS LAST, client_id ASC, event_type ASC, payload ASC` | Deterministically selects the latest ingested copy across re-runs. |
 
 ---
 
 ## 5. Spark Shuffle Skew Analysis (`crm_events` — `VIP_CORP_001`)
 
-`VIP_CORP_001` accounts for roughly **45%** of all `crm_events` rows, causing severe skew during distributed joins/aggregations against `silver_clients`.
+`VIP_CORP_001` accounts for roughly **45%** of all `crm_events` rows (`19,151` of `42,507` events in Days 1–14), causing severe skew during distributed shuffle joins against `silver_clients`.
 
-<!-- TODO: Document:
-1. Baseline skewed run behavior (what went wrong / long tail task durations).
-2. Skew mitigation technique implemented (e.g., Broadcast Join, Spark AQE skew join, or Key Salting — explain why and include Spark configs/salting factor).
-3. Before vs. After metrics from the Spark UI / Spark History Server (`http://localhost:18080`).
-4. Embed or link Spark UI screenshots saved under `docs/images/` (do not commit huge binaries if avoidable; keep compressed PNGs small).
--->
+- **Implementation (`spark_jobs/silver/transform_crm_events.py`):**
+  - **Optimized (`--skew-strategy broadcast`, default):** Broadcasts the small `silver_clients` dimension (~300 rows) via `F.broadcast(dim_df)`, eliminating the shuffle of `crm_events` on `client_id` altogether.
+  - **Alternative distributed mitigation (`--skew-strategy salted`):** Salts `client_id` with `pmod(monotonically_increasing_id(), 16)` on `crm_events` and explodes `silver_clients` across `0..15` (`SALT_BUCKETS = 16`), splitting `VIP_CORP_001` evenly across 16 join partitions when dimension broadcast is not feasible.
+  - **Baseline for comparison (`--skew-strategy baseline`):** Sets `spark.sql.autoBroadcastJoinThreshold = -1`, disables AQE (`spark.sql.adaptive.enabled = false`, `spark.sql.adaptive.skewJoin.enabled = false`), and forces a Sort-Merge Join (`hint("merge")`).
+
+<!-- TODO: After running Days 1-14 in Docker (`docs/evidence/README.md`), replace the pending cells below with observed Spark History Server metrics (`http://localhost:18080`) and screenshot links. -->
 
 ### Before vs. After Skew Mitigation Metrics
 
-| Metric | Unoptimized (Skewed Shuffle Join) | Optimized (Your Strategy) |
+| Metric | Unoptimized (Skewed Shuffle Join) | Optimized (`broadcast`) |
 | :--- | :---: | :---: |
-| **Strategy / Config** | Sort-Merge Join (default) | <!-- TODO --> |
-| **Stage Duration** | <!-- TODO --> | <!-- TODO --> |
-| **Max Task Duration vs. Median** | <!-- TODO --> | <!-- TODO --> |
-| **Max Shuffle Read Size per Task** | <!-- TODO --> | <!-- TODO --> |
-| **Spill (Memory / Disk)** | <!-- TODO --> | <!-- TODO --> |
+| **Strategy / Config** | Sort-Merge Join (`autoBroadcastJoinThreshold=-1`, AQE off) | Broadcast Hash Join (`F.broadcast(silver_clients)`) |
+| **Stage Duration** | <!-- TODO: capture from Spark UI --> | <!-- TODO: capture from Spark UI --> |
+| **Max Task Duration vs. Median** | <!-- TODO: capture from Spark UI --> | <!-- TODO: capture from Spark UI --> |
+| **Max Shuffle Read Size per Task** | <!-- TODO: capture from Spark UI --> | <!-- TODO: capture from Spark UI --> |
+| **Spill (Memory / Disk)** | <!-- TODO: capture from Spark UI --> | <!-- TODO: capture from Spark UI --> |
 
 ### Spark UI Screenshots
 
-<!-- TODO: Add screenshots showing stage task summary / event timeline before and after optimization. -->
-- **Baseline (Skewed):** `<!-- TODO: add screenshot link -->`
-- **Optimized:** `<!-- TODO: add screenshot link -->`
+- **Baseline (Skewed):** `docs/evidence/crm_skew_baseline_stage.png` *(pending capture during Docker run)*
+- **Optimized:** `docs/evidence/crm_skew_optimized_stage.png` *(pending capture during Docker run)*
 
 ---
 
