@@ -172,7 +172,14 @@ are kept as delivered (an unknown category is quarantined).
 | Silver | `silver_expenses` | `quarantine_<reason>` (7 checks) | `WARN` | `missing_exp_id`, `missing_department`, `unknown_category`, `missing_amount`, `amount_non_positive`, `unknown_currency`, `unparsable_expense_date` | Row to `silver_quarantine/expenses` with `dq_reasons`, continue |
 | Silver | `silver_projects` | `not_null_project_id`, `unique_project_id`, `row_reconciliation` | `ERROR` | Unique non-NULL key; valid + quarantined + duplicates removed = Bronze rows | Fail task |
 | Silver | `silver_projects` | `quarantine_ratio` + `quarantine_<reason>` (5 checks) | `WARN` | Ratio > 1%; reasons `missing_project_id`, `missing_client_id`, `invalid_status`, `invalid_budget` (NULL or <= 0), `unknown_client` (not in `silver_clients`) | Row to `silver_quarantine/projects` with `dq_reasons`, continue |
-| <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
+| Gold | All 5 Gold marts | `table_exists` | `ERROR` | Delta table exists (`gold_employee_churn_features` required from `2026-01-17` onward) | Fail task |
+| Gold | All 5 Gold marts | `expected_schema`, `not_null_<grain>`, `unique_<grain>` | `ERROR` | Contract columns + Gold metadata present; grain columns non-NULL and unique | Fail task |
+| Gold | `gold_hr_enps_analytics` | `range_enps_score`, `range_voluntary_attrition_rate`, `range_involuntary_attrition_rate` | `ERROR` | Non-NULL `enps_score` in `[-100, 100]`; non-NULL attrition rates in `[0, 100]` | Fail task |
+| Gold | `gold_employee_churn_features` | `positive_compa_ratio`, `binary_churned_within_quarter` | `ERROR` | `compa_ratio > 0` and non-NULL; `churned_within_quarter` in `{0, 1}` | Fail task |
+| Gold | `gold_client_engagement` | `reconcile_event_count_with_silver_crm_events` | `ERROR` | $\sum \text{event\_count} = \text{count}(\text{silver\_crm\_events} \le \text{batch\_date})$ | Fail task |
+| Gold | `gold_department_finance` | `reconcile_expense_count_with_silver_expenses` | `ERROR` | $\sum \text{expense\_count} = \text{count}(\text{silver\_expenses} \le \text{batch\_date})$ | Fail task |
+| Gold | `gold_department_finance` | `billable_utilization_above_100` | `WARN` | `billable_utilization_pct > 100` | Log, continue |
+| Gold | `gold_project_profitability` | `gross_margin_pct_below_minus_100` | `WARN` | `gross_margin_pct < -100` | Log, continue |
 
 ---
 

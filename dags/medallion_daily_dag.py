@@ -1,9 +1,8 @@
-"""Parameterized daily Medallion Lakehouse DAG skeleton.
+"""Parameterized daily Medallion Lakehouse DAG.
 
-Reference pipeline (`clients` Bronze -> Silver) is wired end-to-end.
-Remaining domain tasks, DQ gates, Gold marts, and reporting refresh are
-scaffolded as `EmptyOperator` TODO placeholders matching the dependency graph
-in `docs/STUDENT_ASSIGNMENT.md` (Section 4.4).
+Executes the full Bronze -> Silver -> Gold -> Reporting pipeline for each logical
+`batch_date` (`{{ ds }}`), gated by `dq_bronze_gate`, `dq_silver_gate`, and
+`dq_gold_gate`, matching the dependency graph in `docs/STUDENT_ASSIGNMENT.md` (Section 4.4).
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from datetime import datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from airflow.operators.empty import EmptyOperator
 from airflow.utils.task_group import TaskGroup
 
 logger = logging.getLogger(__name__)
@@ -59,7 +57,7 @@ def _spark_submit_cmd(script_path: str, *, include_run_id: bool = False) -> str:
 
 with DAG(
     dag_id="medallion_daily_pipeline",
-    description="Parameterized daily Medallion Lakehouse pipeline (starter scaffold)",
+    description="Parameterized daily Medallion Lakehouse pipeline",
     default_args=DEFAULT_ARGS,
     schedule="@daily",
     start_date=datetime(2026, 1, 1),
@@ -200,20 +198,75 @@ with DAG(
     )
 
     with TaskGroup(group_id="gold_marts") as gold_marts:
-        # TODO: Replace placeholders with parallel Gold mart PySpark tasks.
-        gold_project_profitability_todo = EmptyOperator(task_id="gold_project_profitability_todo")
-        gold_department_finance_todo = EmptyOperator(task_id="gold_department_finance_todo")
-        gold_client_engagement_todo = EmptyOperator(task_id="gold_client_engagement_todo")
-        gold_hr_enps_analytics_todo = EmptyOperator(task_id="gold_hr_enps_analytics_todo")
-        gold_employee_churn_features_todo = EmptyOperator(
-            task_id="gold_employee_churn_features_todo"
+        gold_project_profitability = BashOperator(
+            task_id="gold_project_profitability",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_project_profitability.py",
+                include_run_id=True,
+            ),
+        )
+        gold_department_finance = BashOperator(
+            task_id="gold_department_finance",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_department_finance.py",
+                include_run_id=True,
+            ),
+        )
+        gold_client_engagement = BashOperator(
+            task_id="gold_client_engagement",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_client_engagement.py",
+                include_run_id=True,
+            ),
+        )
+        gold_hr_enps_analytics = BashOperator(
+            task_id="gold_hr_enps_analytics",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_hr_enps_analytics.py",
+                include_run_id=True,
+            ),
+        )
+        gold_employee_churn_features = BashOperator(
+            task_id="gold_employee_churn_features",
+            bash_command=_spark_submit_cmd(
+                "/opt/workspace/spark_jobs/gold/build_employee_churn_features.py",
+                include_run_id=True,
+            ),
         )
 
-    # TODO: Wire Gold DQ gate validating Gold mart schemas, primary keys & KPI sanity bounds.
-    dq_gold_gate = EmptyOperator(task_id="dq_gold_gate")
+    dq_gold_gate = BashOperator(
+        task_id="dq_gold_gate",
+        bash_command=_spark_submit_cmd("/opt/workspace/dq/gold_gate.py", include_run_id=True),
+    )
 
-    # TODO: Implement reporting cache/view refresh or verification check if applicable.
-    refresh_reporting_layer = EmptyOperator(task_id="refresh_reporting_layer")
+    refresh_reporting_layer = BashOperator(
+        task_id="refresh_reporting_layer",
+        bash_command=(
+            'ROOT="${LAKEHOUSE_ROOT:-/opt/workspace/lakehouse}"\n'
+            'case "$ROOT" in\n'
+            "  s3a://*|s3://*)\n"
+            '    echo "Remote object-store lakehouse ($ROOT); skipping local _delta_log checks."\n'
+            "    exit 0\n"
+            "    ;;\n"
+            "esac\n"
+            "for tbl in \\\n"
+            "  gold/gold_project_profitability \\\n"
+            "  gold/gold_department_finance \\\n"
+            "  gold/gold_client_engagement \\\n"
+            "  gold/gold_hr_enps_analytics \\\n"
+            "  dq/dq_audit_results\n"
+            "do\n"
+            '  test -d "$ROOT/$tbl/_delta_log" || '
+            '{ echo "Missing _delta_log for $tbl"; exit 1; }\n'
+            "done\n"
+            'ds_num=$(echo "{{ ds }}" | tr -d "-")\n'
+            'if [ "$ds_num" -ge 20260117 ]; then\n'
+            '  test -d "$ROOT/gold/gold_employee_churn_features/_delta_log" || '
+            '{ echo "Missing _delta_log for gold/gold_employee_churn_features"; exit 1; }\n'
+            "fi\n"
+            'echo "Verified Gold & DQ _delta_log directories for {{ ds }}."'
+        ),
+    )
 
     (
         sense_landing_files
