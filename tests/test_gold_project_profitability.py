@@ -76,6 +76,29 @@ def test_unrated_hours_and_zero_revenue_margin(frames):
     assert feb["gross_margin_pct"] is None  # safe division
 
 
+def test_margin_pct_null_when_net_revenue_negative(spark: SparkSession):
+    # Credit notes exceed invoices: margin -1,100 on net revenue -600 must not show +183 %.
+    timesheets = spark.createDataFrame(
+        [("E1", "P4", date(2026, 1, 5), 5.0)],
+        "emp_id string, project_id string, work_date date, hours double",
+    )
+    scd2 = spark.createDataFrame(
+        [("E1", date(2026, 1, 1), OPEN_END, 100.0)],
+        "emp_id string, valid_from date, valid_to date, hourly_rate_eur double",
+    )
+    invoices = spark.createDataFrame(
+        [("P4", date(2026, 1, 6), 400.0, False), ("P4", date(2026, 1, 7), -1000.0, True)],
+        "project_id string, issued_date date, amount_eur double, is_credit_note boolean",
+    )
+    projects = spark.createDataFrame(
+        [("P4", "C4", 5000.0)], "project_id string, client_id string, budget_eur double"
+    )
+    row = gpp.build(timesheets, scd2, invoices, projects).collect()[0]
+    assert row["net_revenue_eur"] == -600.0
+    assert row["gross_margin_eur"] == -1100.0
+    assert row["gross_margin_pct"] is None
+
+
 def test_full_outer_grain_and_cumulative_budget(frames):
     rows = _rows(gpp.build(*frames))
     assert set(rows) == {("P1", "2026-01"), ("P1", "2026-02"), ("P2", "2026-01"), ("P3", "2026-03")}

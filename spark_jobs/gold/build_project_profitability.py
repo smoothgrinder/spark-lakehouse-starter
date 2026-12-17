@@ -9,7 +9,9 @@ Metrics (definitions: `docs/SANITY_CHECKS.md` §2):
   `work_date >= valid_from AND work_date < valid_to`.
 - `invoiced_revenue_eur` (positive invoices), `credit_notes_eur` (negative, credit notes),
   `net_revenue_eur` = their sum. Invoices are placed in the month of `issued_date`.
-- `gross_margin_eur` = net revenue - labor cost; `gross_margin_pct` is NULL when net revenue is 0.
+- `gross_margin_eur` = net revenue - labor cost. `gross_margin_pct` = margin / net revenue * 100,
+  NULL when net revenue is <= 0: when credit notes exceed invoices, a loss divided by a negative
+  revenue would give a positive percentage (e.g. -42,916 / -34,379 = +124.8 %).
 - `budget_utilization_pct` = labor cost **to date** (cumulative up to and including the month)
   / `budget_eur` * 100, so each row shows how much of the budget has been burned by then.
 
@@ -110,7 +112,11 @@ def build(
         .withColumn("net_revenue_eur", F.col("invoiced_revenue_eur") + F.col("credit_notes_eur"))
         .withColumn("gross_margin_eur", F.col("net_revenue_eur") - F.col("labor_cost_eur"))
         .withColumn(
-            "gross_margin_pct", _safe_pct(F.col("gross_margin_eur"), F.col("net_revenue_eur"))
+            "gross_margin_pct",
+            F.when(
+                F.col("net_revenue_eur") > 0,
+                F.round(F.col("gross_margin_eur") / F.col("net_revenue_eur") * 100, 2),
+            ),
         )
     )
     to_date = (
