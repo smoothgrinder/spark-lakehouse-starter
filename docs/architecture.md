@@ -104,13 +104,15 @@ are kept as delivered (an unknown category is quarantined).
 
 ## 4. Near-Duplicate Tie-Breaker Policy
 
-<!-- TODO: Document your deterministic tie-breaker rule (`Window.partitionBy(id).orderBy(...)`) for resolving exact and near-duplicates in `timesheets` (`ts_id`), `expenses` (`exp_id`), and `employee_surveys` (`survey_id`). Explain why it is deterministic across re-runs. -->
+Every table removes duplicates with `row_number()` over a window partitioned by the business key and
+keeps row 1. The ordering uses only column values, never the position of a row in its file, so re-running
+a `batch_date` keeps the same copy. Deduplication runs within one `_batch_date` and before quarantine.
 
 | Dataset | Business Key | Tie-Breaker Ordering Rule | Rationale |
 | :--- | :--- | :--- | :--- |
 | `timesheets` | `ts_id` | `Window.partitionBy("ts_id").orderBy(hours ASC NULLS LAST, project_id ASC NULLS LAST, _ingested_at DESC)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days): duplicates never cross daily files, copies differ only in `hours`, and in all 23,057 near-duplicate groups the original (first row in the file) has the lowest `hours`. The rule is a pure function of row values, so it is identical across re-runs. Dedup runs before quarantine; `_duplicate_count` keeps the number of raw copies. |
 | `expenses` | `exp_id` | `Window.partitionBy("exp_id").orderBy(amount ASC NULLS LAST, _ingested_at DESC, department, category, currency)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days, `docs/FINANCE_PROFILING.md`): 9,003 duplicated ids, never across daily files; 4,383 are exact repeats and 4,620 differ only in `amount`. In all 4,620 near-duplicate groups the original (first row in the file) has the lowest `amount` and never the highest, so the rule reproduces "keep the first copy" from Bronze columns only (Bronze keeps no row order). Pure function of row values, so identical across re-runs. Dropped copies are counted in `_duplicate_count`, not quarantined. |
-| `employee_surveys` | `survey_id` | <!-- TODO --> | <!-- TODO --> |
+| `employee_surveys` | `survey_id` | `Window.partitionBy("survey_id").orderBy(submitted_at ASC NULLS LAST, _ingested_at DESC, enps_score ASC NULLS LAST, overall_comment ASC NULLS LAST)`, keep `row_number = 1`, within one `_batch_date` | Profiling (200 days): 105 duplicated ids, never across daily files, and every copy is identical to its original, so the kept content does not depend on the rule. The ordering (earliest submission first) is a safeguard in case later data contains copies that differ. `_duplicate_count` keeps the number of raw copies. |
 | `crm_events` | `event_id` | `_ingested_at DESC, timestamp DESC NULLS LAST, client_id ASC, event_type ASC, payload ASC` | Deterministically selects the latest ingested copy across re-runs. |
 
 ---
@@ -172,6 +174,14 @@ are kept as delivered (an unknown category is quarantined).
 | Silver | `silver_expenses` | `quarantine_<reason>` (7 checks) | `WARN` | `missing_exp_id`, `missing_department`, `unknown_category`, `missing_amount`, `amount_non_positive`, `unknown_currency`, `unparsable_expense_date` | Row to `silver_quarantine/expenses` with `dq_reasons`, continue |
 | Silver | `silver_projects` | `not_null_project_id`, `unique_project_id`, `row_reconciliation` | `ERROR` | Unique non-NULL key; valid + quarantined + duplicates removed = Bronze rows | Fail task |
 | Silver | `silver_projects` | `quarantine_ratio` + `quarantine_<reason>` (5 checks) | `WARN` | Ratio > 1%; reasons `missing_project_id`, `missing_client_id`, `invalid_status`, `invalid_budget` (NULL or <= 0), `unknown_client` (not in `silver_clients`) | Row to `silver_quarantine/projects` with `dq_reasons`, continue |
+| Silver | `silver_survey_responses` | `not_null_survey_id`, `unique_survey_id` | `ERROR` | Valid rows have a unique, non-NULL `survey_id` | Fail task |
+| Silver | `silver_survey_answers` | `unique_survey_question` | `ERROR` | `(survey_id, question_id)` unique | Fail task |
+| Silver | `silver_survey_responses`, `silver_survey_answers` | `row_reconciliation` | `ERROR` | valid + quarantined = distinct `survey_id` in Bronze / exploded answers of the valid responses | Fail task |
+| Silver | `silver_survey_responses` | `duplicate_rate` | `WARN` | Duplicate rows removed / Bronze rows > 10% | Log, continue |
+| Silver | `silver_survey_responses` | `quarantine_<reason>` (2 checks) | `WARN` | `missing_survey_id`, `missing_emp_id` | Row to `silver_quarantine/survey_responses` with `dq_reasons`, continue |
+| Silver | `silver_survey_answers` | `quarantine_ratio` | `WARN` | Quarantined / (valid + quarantined) > 8% | Log, continue |
+| Silver | `silver_survey_answers` | `missing_written_comment_rate` | `WARN` | Blank or NULL `written_answer` > 10% (rows are kept with `has_written_comment = false`) | Log, continue |
+| Silver | `silver_survey_answers` | `quarantine_<reason>` (3 checks) | `WARN` | `unknown_question_id`, `missing_numeric_score`, `score_out_of_range` (outside `[scale_min, scale_max]`) | Row to `silver_quarantine/survey_answers` with `dq_reasons`, continue |
 | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
 
 ---
