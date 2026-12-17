@@ -20,8 +20,23 @@ def spark() -> Iterator[SparkSession]:
         extra_conf={
             "spark.ui.enabled": "false",
             "spark.eventLog.enabled": "false",
+            # One JVM runs the whole suite: the default 1g heap ran out near the last tests.
+            "spark.driver.memory": "3g",
+            # Keep less finished-query history in memory (the default is 1000 entries each).
+            "spark.sql.ui.retainedExecutions": "20",
+            "spark.ui.retainedJobs": "50",
+            "spark.ui.retainedStages": "50",
             "spark.sql.warehouse.dir": "/tmp/spark-warehouse-tests",
         },
     )
     yield session
     session.stop()
+
+
+@pytest.fixture(autouse=True)
+def _release_cached_dataframes() -> Iterator[None]:
+    """Drop DataFrames cached by a test, so they do not pile up in the shared session."""
+    yield
+    active = SparkSession.getActiveSession()
+    if active is not None:
+        active.catalog.clearCache()
