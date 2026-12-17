@@ -86,3 +86,53 @@ Invoices: all 43 quarantined rows have the single reason `orphan_project_id`; 0 
 no duplicate `inv_id`. Expenses: 7,191 raw rows → 6,552 distinct `exp_id`, 0 quarantined, 0 NULL
 `amount_eur`. Expected `WARN`s only: `quarantine_orphan_project_id` on all 14 days (1–7 orphans/day)
 and `duplicate_rate` on 2026-01-06 (70 duplicate expense rows, above the 10 % threshold).
+
+## Gold (verified 2026-12-17, `main` @ `2ac8722`)
+
+Filled in by David (`david-hora`). Bronze and Silver were built from the landing files for each day in
+date order in one Spark session. Each Gold table was then built **twice** for the same date. "Identical"
+means every row and column matches, not only the count (`_run_id` and `_gold_updated_at` excluded).
+
+| Table | Owner | Built as of | Rows, pass 1 | Rows, pass 2 | Grain unique | Result |
+|---|---|---|---:|---:|---|---|
+| gold_project_profitability | Krystof | 2026-01-14 | 800 | 800, identical | yes | ✅ |
+| gold_department_finance | Eliška (built by Krystof) | 2026-01-14 | 42 | 42, identical | yes | ✅ |
+| gold_client_engagement | Anna (built by Krystof) | 2026-01-14 | 13,225 | 13,225, identical | yes | ✅ |
+| gold_hr_enps_analytics | David | 2026-01-14 | 87 | 87, identical | yes | ✅ |
+| gold_survey_comments ⁷ | David | 2026-01-14 | 7,361 | 7,361, identical | not checked | ✅ |
+| gold_employee_churn_features | Simon (built by Krystof) | 2026-01-17 ⁸ | 1,200 | 1,200, identical | yes | ✅ |
+
+Reconciliation with Silver, recounted from the Silver tables of the same run:
+
+| Table | Number | Expected (`GOLD_PLAN.md`) | Gold | Silver | Result |
+|---|---|---:|---:|---:|---|
+| gold_project_profitability | Σ `net_revenue_eur` | = Silver | 25,261,742.60 | 25,261,742.60 | ✅ |
+| | Σ `invoiced_revenue_eur` | = Silver | 28,357,222.54 | 28,357,222.54 | ✅ |
+| | Σ `credit_notes_eur` | = Silver | −3,095,479.94 | −3,095,479.94 | ✅ |
+| | Σ `billable_hours` | = Silver | 82,943.00 | 82,943.00 | ✅ |
+| | Σ `labor_cost_eur` | = Silver | 4,381,598.99 | 4,381,598.49 | ✅ ⁹ |
+| gold_department_finance | Σ `expense_count` | 6,552 | 6,552 | 6,552 | ✅ |
+| | Σ `total_expense_eur` | = Silver | 2,277,200.33 | 2,277,200.33 | ✅ |
+| | Σ `billable_hours` over the 6 departments | = Silver | 82,943.00 | 82,943.00 | ✅ |
+| gold_client_engagement | Σ `event_count` | 42,507 | 42,507 | 42,507 | ✅ |
+| | `VIP_CORP_001` events | 19,151 (45.05 %) | 19,151 (45.05 %) | 19,151 | ✅ |
+| | Σ `critical_ticket_count` | = Silver | 1,694 | 1,694 | ✅ |
+| | Σ `pipeline_arr_delta_eur` | = Silver | 200,900,397.10 | 200,900,397.10 | ✅ |
+| gold_hr_enps_analytics | Σ `respondent_count` | 742 | 742 | 742 | ✅ |
+| | Promoters / passives / detractors | 53 / 146 / 543 | 53 / 146 / 543 | 53 / 146 / 543 | ✅ |
+| | Company eNPS | −66.04 | −66.04 | −66.04 | ✅ |
+| gold_employee_churn_features | Employees active on 2026-01-17 | = Silver | 1,200 | 1,200 | ✅ |
+| | With a survey response by then | = Silver | 995 | 995 | ✅ |
+
+**Gold DQ gate:** passed for 2026-01-14 (29 checks) and 2026-01-17 (33 checks), no `ERROR` failures. The
+only `WARN` is `gross_margin_pct_below_minus_100` on `gold_project_profitability`: 16 and 17 of 800 project-months.
+
+⁷ Extra table, not in `GOLD_PLAN.md`: the written survey answers for the HR tab, without employee ids. It
+is written by `build_hr_enps_analytics.py`. Its row count equals the non-blank written answers in Silver.
+
+⁸ The churn table only exists from its snapshot date, so it was built after loading days 15–17. Its label
+is not complete until 2026-04-17. In a separate run as of 2026-07-19 it has 40 leavers among the 1,200
+employees, all with a complete label.
+
+⁹ Gold rounds `labor_cost_eur` to cents per project and month; over 800 rows that adds up to EUR 0.50. Every
+one of the 26,709 timesheets found its hourly rate (`unrated_hours` = 0).
