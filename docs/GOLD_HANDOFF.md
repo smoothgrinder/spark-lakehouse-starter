@@ -129,6 +129,7 @@ Krystof's `reporting/app.py` imports `render()` from each `reporting/views/<tab>
 ```python
 from reporting.db import read_delta_table
 
+
 def render() -> None:
     df = read_delta_table("gold/gold_<mart>")
     if df is None:
