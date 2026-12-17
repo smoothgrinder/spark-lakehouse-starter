@@ -23,7 +23,8 @@ RUN curl -fsSL -o /opt/spark/jars/delta-spark_2.12-${DELTA_VERSION}.jar \
 
 # Install delta-spark (--no-deps to keep /opt/spark as the single Spark/JAR source of truth) + pytest + boto3.
 RUN pip3 install --no-cache-dir --no-deps "delta-spark==${DELTA_VERSION}" && \
-    pip3 install --no-cache-dir importlib-metadata "pytest>=8.0.0" "boto3>=1.35.0" && \
+    pip3 install --no-cache-dir importlib-metadata "pytest>=8.0.0" "boto3>=1.35.0" \
+      "pandas>=2.2.0" "scikit-learn>=1.5.0" && \
     python3 -c "import glob, pathlib, site; sp = pathlib.Path(site.getsitepackages()[0]); paths = ['/opt/spark/python'] + sorted(glob.glob('/opt/spark/python/lib/py4j-*.zip')); (sp / 'spark.pth').write_text('\n'.join(paths) + '\n')"
 
 RUN mkdir -p /opt/spark/conf && \
