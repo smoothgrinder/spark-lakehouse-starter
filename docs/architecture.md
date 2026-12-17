@@ -294,12 +294,14 @@ are kept as delivered (an unknown category is quarantined).
   `DQGateFailedError` on any `ERROR` check. The task fails, so later layers do not run for that date.
   `WARN` checks are only recorded.
 - **Gold refresh:** the five Gold jobs run in parallel after `dq_silver_gate`. Each one rebuilds its
-  mart as of `batch_date` and overwrites it (section 2). `dq_gold_gate` then checks the column contract,
-  uniqueness of each grain, value ranges (eNPS within ±100, rates 0–100, `compa_ratio > 0`) and
-  reconciliation with Silver (Σ `event_count`, Σ `expense_count`). `refresh_reporting_layer` checks
-  that every Gold table has a `_delta_log`. *Status 2026-12-17: the Gold tasks, `dq_gold_gate` and
-  `refresh_reporting_layer` are being wired (Barbora); on `main` they are still `EmptyOperator`
-  placeholders.*
+  mart as of `batch_date` and overwrites it (section 2). `dq_gold_gate` (`dq/gold_gate.py`) then
+  checks, as ERROR: the column contract; the grain is never NULL and is unique; `_as_of_date` =
+  `batch_date` (the mart was rebuilt by this run); value ranges (eNPS within ±100, attrition rates 0–100,
+  `compa_ratio > 0`, churn label 0/1); and reconciliation with Silver (Σ `event_count` = CRM events,
+  Σ `expense_count` = expenses up to the date). Utilization > 100 % and margin < −100 % are WARN.
+  The churn table is only required from its snapshot date (2026-01-17). `refresh_reporting_layer`
+  checks that every table the dashboard reads has a `_delta_log`: the dashboard reads Delta directly,
+  so there is no cache to rebuild.
 
 ### Reporting layer (`reporting/`)
 
