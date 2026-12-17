@@ -369,6 +369,8 @@ def run(
         run_id=resolved_run_id,
     )
     write_audit_results(spark, results, audit_path)
+    answers.unpersist()
+    responses.unpersist()
     enforce_dq_gate(results)
     return valid_responses, valid_answers, quarantine_answers
 
