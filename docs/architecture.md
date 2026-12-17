@@ -6,20 +6,85 @@
 
 ## 1. System & Medallion Architecture Diagram
 
-<!-- TODO: Expand this Mermaid diagram to reflect all 10 Bronze tables, your Silver cleansed & quarantine tables, the 5 Gold marts, DQ gates, Airflow orchestration, and the Streamlit/DuckDB reporting layer. -->
+One Airflow run per logical date (`{{ ds }}`) moves the day's landing files through three Delta layers.
+Each layer ends in a DQ gate that writes its results to `dq_audit_results` and stops the run on an `ERROR`
+check. The dashboard reads only Gold and the DQ audit table.
 
 ```mermaid
 flowchart LR
-    Landing["Landing Zone (./data/landing)"] --> Bronze["Bronze Layer (Delta - Raw)"]
-    Bronze --> DQBronze{"DQ Bronze Gate"}
-    DQBronze --> Silver["Silver Layer (Delta - Conformed)"]
-    DQBronze --> Quarantine["Silver Quarantine (Delta)"]
-    Silver --> DQSilver{"DQ Silver Gate"}
-    DQSilver --> Gold["Gold Layer (5 Data Marts)"]
-    DQSilver --> Audit["dq_audit_results (Delta)"]
-    Gold --> DQGold{"DQ Gold Gate"}
-    DQGold --> Reporting["Reporting Layer (Streamlit + DuckDB)"]
+    subgraph LZ["Landing zone (data/landing, R2 download)"]
+        L_REF["clients.csv, projects.csv,<br/>survey_questions.json (full)"]
+        L_DAY["date=YYYY-MM-DD/ daily:<br/>employees, timesheets, fx_rates (weekdays),<br/>invoices, expenses, crm_events, employee_surveys"]
+    end
+
+    subgraph AF["Airflow DAG medallion_daily_pipeline (@daily, max_active_runs=1)"]
+        direction LR
+        SENSE["sense_landing_files"]
+        subgraph BR["bronze_ingest (5 spark-submit jobs)"]
+            B_FULL[("bronze: clients, projects,<br/>survey_questions<br/>full overwrite")]
+            B_DAY[("bronze: employees, timesheets,<br/>fx_rates, invoices, expenses,<br/>crm_events, employee_surveys<br/>partition _batch_date")]
+        end
+        GB{"dq_bronze_gate"}
+        subgraph SV["silver_transform"]
+            S_DIM[("silver_clients, silver_projects,<br/>silver_employees_scd2 (SCD2),<br/>silver_fx_rates_daily (spine + LOCF)")]
+            S_FACT[("silver_timesheets, silver_invoices,<br/>silver_expenses, silver_crm_events,<br/>silver_survey_responses / _answers")]
+            S_Q[("silver_quarantine/*<br/>rows + dq_reasons")]
+        end
+        GS{"dq_silver_gate"}
+        subgraph GD["gold_marts (5 in parallel, as-of rebuild)"]
+            G1[("gold_project_profitability")]
+            G2[("gold_department_finance")]
+            G3[("gold_client_engagement")]
+            G4[("gold_hr_enps_analytics")]
+            G5[("gold_employee_churn_features")]
+        end
+        GG{"dq_gold_gate"}
+        REF["refresh_reporting_layer"]
+    end
+
+    AUDIT[("dq/dq_audit_results<br/>partition batch_date")]
+
+    subgraph RP["Reporting (Streamlit :8501 + DuckDB delta_scan)"]
+        V0["Overview"]
+        V1["Finance & Profitability"]
+        V2["HR, Attrition & eNPS"]
+        V3["CRM Engagement"]
+        V4["Pipeline & DQ Health"]
+        V5["Churn model (bonus)"]
+    end
+
+    L_REF --> SENSE
+    L_DAY --> SENSE
+    SENSE --> BR
+    BR --> GB --> SV
+    S_DIM --> S_FACT
+    S_FACT -. "failed rules" .-> S_Q
+    SV --> GS --> GD
+    GD --> GG --> REF --> RP
+    GB -. results .-> AUDIT
+    GS -. results .-> AUDIT
+    GG -. results .-> AUDIT
+    G1 --> V1
+    G2 --> V1
+    G4 --> V2
+    G3 --> V3
+    AUDIT --> V4
+    G5 --> V5
 ```
+
+**Silver dependencies inside `silver_transform`:** `clients → projects`, `clients → crm_events` (the
+broadcast join, section 5), `employees_scd2 → timesheets` (point-in-time checks), and
+`fx_rates + projects → invoices / expenses` (EUR conversion, orphan check). The other tasks run in parallel.
+
+**What each Gold mart reads** (all filtered to business dates `<= batch_date`, section 2):
+
+| Gold mart | Grain | Silver inputs |
+| :--- | :--- | :--- |
+| `gold_project_profitability` | project × month | timesheets, employees_scd2 (rate on `work_date`), invoices, projects |
+| `gold_department_finance` | department × category × month | expenses, timesheets, employees_scd2 |
+| `gold_client_engagement` | client × tier × event type × day | crm_events |
+| `gold_hr_enps_analytics` | department × seniority × work mode × survey wave | survey_responses, survey_answers, employees_scd2 |
+| `gold_employee_churn_features` | employee (snapshot 2026-01-17) | employees_scd2 (version valid on the snapshot), timesheets, survey_responses / answers |
 
 ---
 
@@ -204,4 +269,57 @@ are kept as delivered (an unknown category is quarantined).
 
 ## 7. Orchestration & Reporting Layer Design
 
-<!-- TODO: Summarize your Airflow DAG schedule, task dependencies, retry/timeout policies, Gold mart refresh pattern, and how DuckDB reads Delta tables in Streamlit. -->
+### Orchestration (`dags/medallion_daily_dag.py`)
+
+- **Schedule:** DAG `medallion_daily_pipeline`, `@daily` from `2026-01-01`, `catchup=False`,
+  `max_active_runs=1`. Every job receives the logical date as `--batch-date "{{ ds }}"`, and Silver,
+  Gold and the gates also get `--run-id "{{ run_id }}"`, which ends up in `dq_audit_results` and
+  `_run_id`. No job reads the wall clock, so a backfill of a past date gives the same result as the
+  original run (procedure in `runbook.md`). Runs go in date order, one at a time: SCD2 and Gold read the
+  whole Silver history (section 2).
+- **Task graph:** `sense_landing_files >> bronze_ingest >> dq_bronze_gate >> silver_transform >>
+  dq_silver_gate >> gold_marts >> dq_gold_gate >> refresh_reporting_layer`. Inside the task groups, jobs
+  run in parallel except for the Silver dependencies in section 1.
+- **Execution:** each task is a `BashOperator` running `spark-submit` against `spark://spark-master:7077`.
+  The job code is mounted at `/opt/workspace` and nothing is baked into the Airflow image. `umask 000`
+  keeps folders created by the Airflow driver (uid 50000) writable by the Spark workers (uid 185).
+- **Landing sensor:** `sense_landing_files` fails fast if a required file for the date is missing. It
+  checks the 3 full files, the 5 daily files, and `fx_rates` on weekdays only, since FX has no weekend
+  files and Silver fills those days with LOCF. Surveys are optional because they only arrive on wave days.
+- **Retries and timeouts:** `retries=2`, `retry_delay=2 min`, `execution_timeout=30 min`,
+  `depends_on_past=False`. A retry is safe because every write is idempotent (section 2). An
+  `on_failure_callback` logs `dag_id`, `task_id`, logical date, `run_id` and the exception.
+- **Gates:** `dq/bronze_gate.py`, `dq/silver_gate.py` and `dq/gold_gate.py` run the layer's checks, write
+  each result to `dq_audit_results` (delete + append per `(batch_date, layer, table_name)`), and raise
+  `DQGateFailedError` on any `ERROR` check. The task fails, so later layers do not run for that date.
+  `WARN` checks are only recorded.
+- **Gold refresh:** the five Gold jobs run in parallel after `dq_silver_gate`. Each one rebuilds its
+  mart as of `batch_date` and overwrites it (section 2). `dq_gold_gate` then checks the column contract,
+  uniqueness of each grain, value ranges (eNPS within ±100, rates 0–100, `compa_ratio > 0`) and
+  reconciliation with Silver (Σ `event_count`, Σ `expense_count`). `refresh_reporting_layer` checks
+  that every Gold table has a `_delta_log`. *Status 2026-12-17: the Gold tasks, `dq_gold_gate` and
+  `refresh_reporting_layer` are being wired (Barbora); on `main` they are still `EmptyOperator`
+  placeholders.*
+
+### Reporting layer (`reporting/`)
+
+- **Serving:** a separate `reporting` container (Streamlit on `:8501`) mounts `./lakehouse` read-only.
+  It has no Spark: `reporting/db.py` opens an in-memory DuckDB, loads the `delta` extension (installed
+  into the image at build time, so it also works offline), and reads each table with
+  `SELECT … FROM delta_scan('<path>')`. DuckDB reads the latest committed Delta snapshot, so the dashboard
+  never sees a half-written mart. While a run is in progress it shows the previous version, and after a
+  failed gate it keeps showing the last good one.
+- **Scope:** tabs read only `lakehouse/gold/*` and `lakehouse/dq/dq_audit_results`, never Silver or
+  Bronze.
+- **Structure:** `reporting/app.py` is a frame with an Overview tab (each table: status, row count,
+  latest `_as_of_date`) and one tab per view. Each view is its own module `reporting/views/<name>.py`
+  with a `render()` function, owned by one person: `finance` (Krystof), `hr` (David), `crm` (Anna),
+  `dq` (Barbora), `churn` (Simon). The frame imports them with `importlib`. A missing module shows
+  "coming soon", and an import or render error is shown inside its own tab, so one broken view can't take
+  down the dashboard.
+- **Filters and freshness:** a shared sidebar period (`reporting/filters.py`, default from 2026-01-01 to
+  the newest Gold `_as_of_date`) is applied by every tab. Monthly marts keep every month that overlaps
+  the period. Table reads are cached for 60 s, and the sidebar's *Refresh data* button clears the cache
+  after a new DAG run.
+- **Run:** `docker compose up -d reporting`, then http://localhost:8501 (`docker compose restart
+  reporting` after a code change).
