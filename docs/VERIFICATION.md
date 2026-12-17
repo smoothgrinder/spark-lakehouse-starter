@@ -36,10 +36,11 @@ targets are unchanged; only the number of removed duplicates differs:
 |---|---|---|---:|---:|---|
 | silver_employees_scd2 | Simon | no overlaps, one current version per employee | 1,204 rows / 1,200 emp / 1,200 current | identical | ✅ ² |
 | silver_timesheets | Simon | 26,709 valid | 26,709 valid + 6,342 quarantined | identical | ✅ ² |
+
 | silver_projects | Simon | 800 | 800 (0 quarantined) | identical | ✅ ⁴ |
-| silver_fx_rates_daily | Eliška | 84 rows, 0 NULL rates | 84 rows, 0 NULL | identical | ✅ ⁴ |
-| silver_invoices | Eliška | 4,402 valid + 43 quarantined; 450 credit notes; 441 EU `issued_at` + 270 EU `paid_at` parsed; 1,335 unpaid ¹ | 4,402 + 43; 450; 441 + 270; 1,335; 0 NULL `amount_eur` | identical | ✅ ⁴ |
-| silver_expenses | Eliška | 6,552 | 6,552 (unique `exp_id`, 0 quarantined, 0 NULL `amount_eur`) | identical | ✅ ⁴ |
+| silver_fx_rates_daily | Eliška | 84 rows, 0 NULL rates | 84 rows, 0 NULL | identical | ✅ ⁴ ⁶|
+| silver_invoices | Eliška | 4,402 valid + 43 quarantined; 450 credit notes; 441 EU `issued_at` + 270 EU `paid_at` parsed; 1,335 unpaid ¹ | 4,402 + 43; 450; 441 + 270; 1,335; 0 NULL `amount_eur` | identical | ✅ ⁴ ⁶|
+| silver_expenses | Eliška | 6,552 | 6,552 (unique `exp_id`, 0 quarantined, 0 NULL `amount_eur`) | identical | ✅ ⁴ ⁶ |
 | silver_crm_events | Anna | 42,507; VIP_CORP_001 19,151 (45.05 %) | 42,507 (0 quarantined); VIP 19,151 (45.05 %); 0 NULL `client_tier` | identical | ✅ ⁵ |
 | silver_survey_responses | David | 746 (41 exact dupes removed); 53 Promoter / 146 Passive / 543 Detractor / 4 NULL (score −1) ³ | 746; 53 / 146 / 543 / 4 | identical | ✅ ⁴ |
 | silver_survey_answers | David | 7,422 valid + 38 out-of-range quarantined (= 746 × 10); 61 blank comments flagged ³ | 7,422 + 38; 61 | identical | ✅ ⁴ |
@@ -58,6 +59,7 @@ duplicate `ts_id` among valid rows). Quarantine reasons (a row can have several)
 rows in days 1–14. SANITY_CHECKS' ~29,771 is lower-quality guidance: the downloaded data has more
 anomalies than the doc lists (1,742 / 908 / 876), just as it has more duplicates.
 
+
 ³ **Corrected from SANITY_CHECKS/SILVER_PLAN** (they say 14 dupes / 18 out-of-range / 40 blank), recounted
 from the landing JSONL for days 1–14 and matching David's count. 787 raw → 746 distinct `survey_id`
 (41 exact copies, none spanning two days). Of 7,460 answers, 38 are outside the question's scale
@@ -75,3 +77,12 @@ numbers from footnote ² were reproduced exactly.
 idempotency re-run of 2026-01-14, identical counts, no job errors or DQ gate failures. Every event
 matched a client tier: Enterprise 21,534 / Standard 9,756 / Silver 7,696 / Gold 3,521.
 **All 9 Silver tables are verified.**
+
+⁶ **Silver Finance verified 2026-12-04** (`main` @ `7d9875b`). Bronze loaded once for days 1–14, then
+`silver_clients` → `silver_projects` → `silver_fx_rates_daily` → `silver_invoices`/`silver_expenses`
+run per day in date order, 14 days × 2 passes; all counts identical between passes. All Finance
+`ERROR` checks passed (no DQ gate failures). FX: every calendar day present, weekends filled by LOCF.
+Invoices: all 43 quarantined rows have the single reason `orphan_project_id`; 0 NULL `amount_eur`,
+no duplicate `inv_id`. Expenses: 7,191 raw rows → 6,552 distinct `exp_id`, 0 quarantined, 0 NULL
+`amount_eur`. Expected `WARN`s only: `quarantine_orphan_project_id` on all 14 days (1–7 orphans/day)
+and `duplicate_rate` on 2026-01-06 (70 duplicate expense rows, above the 10 % threshold).
